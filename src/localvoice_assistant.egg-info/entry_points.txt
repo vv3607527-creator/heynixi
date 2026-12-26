@@ -1,0 +1,2 @@
+[console_scripts]
+localvoice = localvoice.__main__:main

@@ -1,0 +1,4 @@
+# Optional local speech-to-text stack. LocalVoice never downloads a model itself.
+faster-whisper>=1.0,<2
+sounddevice>=0.4.6,<1
+numpy>=1.24

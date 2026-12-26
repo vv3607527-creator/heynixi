@@ -1,0 +1,12 @@
+PySide6<7,>=6.7
+
+[build]
+pyinstaller<7,>=6.6
+
+[dev]
+pytest<10,>=8
+
+[stt]
+faster-whisper<2,>=1.0
+sounddevice<1,>=0.4.6
+numpy>=1.24

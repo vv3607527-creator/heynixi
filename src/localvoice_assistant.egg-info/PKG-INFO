@@ -1,0 +1,293 @@
+Metadata-Version: 2.4
+Name: localvoice-assistant
+Version: 0.1.0
+Summary: A local-first Windows desktop assistant with explicit push-to-talk, notes, todos, reminders, and allow-listed commands.
+Author: LocalVoice contributors
+License: MIT
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+License-File: LICENSE
+Requires-Dist: PySide6<7,>=6.7
+Provides-Extra: stt
+Requires-Dist: faster-whisper<2,>=1.0; extra == "stt"
+Requires-Dist: sounddevice<1,>=0.4.6; extra == "stt"
+Requires-Dist: numpy>=1.24; extra == "stt"
+Provides-Extra: dev
+Requires-Dist: pytest<10,>=8; extra == "dev"
+Provides-Extra: build
+Requires-Dist: pyinstaller<7,>=6.6; extra == "build"
+Dynamic: license-file
+
+# LocalVoice
+
+LocalVoice is an original, local-first desktop assistant MVP for Windows. It combines a floating PySide6 window, explicit push-to-talk, local notes/to-dos/reminders, deterministic commands, optional local speech-to-text, optional local AI drafting, explicit screen capture, and a teleprompter.
+
+It is deliberately not a cloud assistant, an always-listening wake-word app, or an arbitrary automation tool. Notes, tasks, settings, screenshots, and generated files stay local by default in a per-user data folder. There is no telemetry, analytics, crash upload, updater, or default remote API.
+
+This is an original implementation based only on public high-level product ideas. It does not include third-party application code, branding, assets, models, or installer payloads.
+
+> **Build validation status:** the application and automated tests were run on Linux. The Windows PyInstaller build, Windows-specific integrations, and the Windows UI were **not** built or run on this machine. The included Windows spec and PowerShell workflow are provided for a real Windows build and still need end-to-end validation there. See [Windows build and remaining checks](#windows-build-and-remaining-checks).
+
+## Feature status
+
+| Feature | Status | Notes |
+|---|---|---|
+| Floating assistant window | Implemented | Frameless, draggable, resizable, optional always-on-top |
+| Light and dark themes | Implemented | Header toggle and Settings; choice persists locally |
+| Push-to-talk | Implemented, conditional | Hold the microphone button; `Ctrl+Space` toggles while the window is focused |
+| Local speech-to-text | Optional | Faster-Whisper adapter; requires an existing model folder and optional packages |
+| Local AI drafting | Optional | Loopback-only OpenAI-compatible endpoint and model must be configured |
+| Notes, to-dos, reminders | Implemented | SQLite under `%LOCALAPPDATA%\LocalVoice` |
+| Deterministic commands | Implemented | Timers, notes, to-dos, reminders, file search, allow-listed apps, drafts |
+| Allow-listed app launching | Implemented | Confirmation required; `shell=False`; no arbitrary commands |
+| Filename search | Implemented | Read-only, bounded, only in user-approved folders |
+| Screen capture | Implemented | Explicit confirmation every time; primary screen only |
+| Teleprompter | Implemented | Displays only local note text; scrolling starts manually |
+| Export / clear local data | Implemented | JSON export, selective clear, optional settings reset |
+| Installer / auto-update | Not included | A one-folder PyInstaller ZIP is the intended MVP artifact |
+| Wake word / global hotkey | Not included | Voice capture is always explicit |
+| Dictation into other apps | Not included | Transcripts land in LocalVoice's command field for review |
+| OS-level notifications | Not included | Timers and reminders beep and show an in-app toast while running |
+| Model auto-download / telemetry | Not included | Models are never fetched by LocalVoice; no telemetry exists |
+
+## Requirements
+
+- Windows 10 or 11 x64 is the intended target for the packaged app.
+- Python 3.10+ for source installs. The test environment used Python 3.12.
+- A microphone only if local transcription is configured.
+- A separately obtained local Faster-Whisper model if transcription is desired.
+- A separately running local OpenAI-compatible server if AI drafting is desired.
+
+Linux and macOS can run the Python application for development and tests, but the definite product target is Windows. The default app allow-list is Windows-only, so app launching is unavailable on other platforms unless configured.
+
+## Quick start from source (Windows PowerShell)
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m localvoice
+```
+
+If `py` is unavailable, substitute `python`. The equivalent console entry point is `localvoice` after activating the environment.
+
+For Linux development:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e ".[dev]"
+.venv/bin/python -m localvoice
+```
+
+Optional local speech dependencies:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[stt]"
+```
+
+Installing packages uses the network when you run `pip`; the application itself does not download dependencies or models at runtime.
+
+## First run and data location
+
+LocalVoice creates its data folder on first launch:
+
+```text
+%LOCALAPPDATA%\LocalVoice\
+    config.json
+    localvoice.sqlite3        (+ SQLite -wal / -shm files)
+    screenshots\
+    exports\
+    tmp\
+```
+
+Set `LOCALVOICE_DATA_DIR` to an absolute path before launch to use a different location, for example for portable testing.
+
+Safe defaults on first run:
+
+- Transcription is **disabled**; no model is bundled or downloaded.
+- AI drafting is **disabled**; no endpoint or model is configured.
+- File search has **no approved folders**.
+- The app allow-list contains Notepad, Calculator, File Explorer, and Paint on Windows.
+- The theme is light, and the assistant is always on top.
+
+All settings are editable in Settings, except the app allow-list entries themselves, which are edited in `config.json` and then shown in Settings. The app validates configuration values and falls back conservatively if the file is corrupt.
+
+## Voice input
+
+LocalVoice never listens in the background and has no wake word.
+
+1. Install the optional speech packages (`pip install -e ".[stt]"`).
+2. Obtain or convert a Faster-Whisper / CTranslate2 model and store it in an existing local folder that contains `model.bin`.
+3. Open **Settings → Transcription**, select **Faster-Whisper, local model folder**, choose the folder, and save.
+4. Check the `STT ready` status in the assistant. If something is missing, the UI explains what.
+5. Hold the microphone button to record; release to transcribe. `Ctrl+Space` toggles recording only while the LocalVoice window is focused.
+
+The model is opened with `local_files_only=True`. Audio is kept in memory for the local transcription and a short-lived temporary WAV is deleted after processing. Recordings are not retained as history. A single recording is capped at three minutes.
+
+The transcript is placed in the command field and is **never executed automatically**. Review it and press **Run**.
+
+Detailed model setup and troubleshooting are in [docs/MODEL_SETUP.md](docs/MODEL_SETUP.md).
+
+## Local AI drafting
+
+AI drafting is disabled until both an endpoint and a model name are configured in **Settings → Local AI**.
+
+- Only loopback endpoints are accepted: `localhost`, `127.0.0.1`, or `::1`.
+- The endpoint must be an `http://` or `https://` OpenAI-compatible chat-completions URL.
+- LocalVoice does not follow redirects, disables proxy handlers, and rejects credentials in the URL.
+- Nothing is contacted at startup. A prompt is sent only after you press **Draft** in the draft dialog.
+- There is no streaming, no tool calling, and no remote fallback. The response size is capped.
+- The local server is separate software. Its authentication, logging, and model behavior are outside LocalVoice's control.
+
+A typical local endpoint is `http://127.0.0.1:11434/v1/chat/completions` for an Ollama OpenAI-compatible API, or the equivalent URL for llama.cpp's server. Use the model name your server actually serves. See [docs/MODEL_SETUP.md](docs/MODEL_SETUP.md).
+
+## Commands
+
+Type a command and press **Run** (or Enter), or dictate a transcript and review it first. A command that is not recognized is rejected; arbitrary shell commands are never executed.
+
+| Command | Behavior |
+|---|---|
+| `help` | Show the supported command list |
+| `timer 5 minutes` | Beep and show an in-app toast when the timer ends; runs while the app is open |
+| `timer 1h 30m` | Timer with hours/minutes/seconds, up to 24 hours |
+| `note: text` / `note text` | Save a note in the local database |
+| `todo: text` / `task text` | Add a to-do |
+| `remind me to stretch in 10 minutes` | Save a reminder; alerts while LocalVoice is running |
+| `remind me to call Sam at 2026-10-24 09:00` | Reminder at a future local date/time |
+| `find file invoice` | Search filenames in approved folders |
+| `search files for report` | Same filename search with another phrasing |
+| `open notepad` | Ask for confirmation, then launch an allow-listed app |
+| `draft a short status update` | Open the local draft dialog with the prompt prefilled |
+| `screenshot` | Ask for confirmation, then capture the primary screen once |
+| `teleprompter` | Show the selected/written note in the teleprompter window |
+
+Additional behavior:
+
+- Timers and reminder due checks use local time but reminder due times are stored in UTC.
+- Timers are in memory and are lost if LocalVoice exits.
+- Reminders persist in SQLite, but they only alert while the app is running.
+- Reminders that came due while the app was closed are shown after the next reminder check.
+- App names are matched against the explicit allow-list by id or label; unknown apps are refused.
+- App launching uses an argument list with `shell=False`. Relative executables are resolved through `PATH`, never through the current directory.
+- Screen capture is limited to the primary screen, saved as PNG under `screenshots\`, and confirmed each time.
+- The teleprompter reads only the note text you selected or typed; it does not read the screen.
+
+## Privacy
+
+LocalVoice is local by default:
+
+- No telemetry, analytics, crash reports, update checks, or default remote APIs.
+- No audio, screenshots, notes, to-dos, reminders, or settings are uploaded.
+- The only outbound HTTP request LocalVoice constructs is the explicit local drafting request to a configured loopback endpoint.
+- File search is read-only, filename-only, bounded, and confined to approved folders. Hidden entries, symlinks, and common dependency folders are skipped.
+- Exported JSON contains notes, to-dos, reminders, and settings (including configured paths and endpoint/model names). It contains no audio or screenshots and no secret/auth fields.
+- Clear removes database rows, screenshots, exports, and temporary files. It does not delete models stored outside the data folder, and it does not provide cryptographic erasure guarantees.
+
+See [PRIVACY.md](PRIVACY.md) for the full data inventory and threat-model notes.
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+The suite covers storage CRUD and export/clear, command parsing and safety, file search bounds, allow-listed actions, loopback LLM validation, configuration validation, the STT adapter's honest disabled/error states, and headless UI construction.
+
+Current local result: **81 passed** on Linux with Python 3.12.3 and PySide6 6.12.0. UI tests use Qt's `offscreen` platform through `tests/conftest.py`.
+
+## Windows build and remaining checks
+
+The build workflow is:
+
+```powershell
+# Normal build; runs tests and creates a one-folder ZIP
+.\build\windows\build.ps1
+
+# Include the optional local speech stack in the bundle
+.\build\windows\build.ps1 -WithStt -Clean
+```
+
+The script creates/reuses `.venv`, installs `.[dev,build]` (plus `stt` when requested), runs pytest, and invokes PyInstaller with [build/windows/localvoice.spec](build/windows/localvoice.spec). Outputs:
+
+```text
+build\windows\dist\LocalVoice\LocalVoice.exe
+build\windows\dist\LocalVoice-windows-x64.zip
+```
+
+The build script also places `README.md`, `PRIVACY.md`, `LICENSE`, and `docs\MODEL_SETUP.md` beside the executable so the distributed folder carries its user documentation and license notice.
+
+Useful switches: `-SkipTests`, `-Clean`, and `-PythonExe <path-to-python>`. The GitHub Actions workflow at [.github/workflows/windows-build.yml](.github/workflows/windows-build.yml) runs the same build on `windows-latest` and uploads the unsigned ZIP.
+
+The optional STT data is collected only when `faster_whisper` is installed in the build environment. Models are never included. If a local model is installed outside the application folder, it remains a user-managed dependency.
+
+To sign a build, sign the executable (and any files your release policy requires) with your own code-signing certificate, then recreate the ZIP so the signed binary is what ships. For example:
+
+```powershell
+signtool sign /fd SHA256 /td SHA256 /tr <timestamp-server-url> /a .\build\windows\dist\LocalVoice\LocalVoice.exe
+Compress-Archive -Path .\build\windows\dist\LocalVoice -DestinationPath .\build\windows\dist\LocalVoice-windows-x64.zip -Force
+```
+
+### Not validated on this Linux machine
+
+The following Windows-specific work was **not** performed here and must be checked on real Windows hardware before calling the build production-ready:
+
+- Build the spec with PyInstaller on Windows and launch the resulting executable.
+- Verify the embedded icon, version resource, and windowed (no-console) behavior.
+- Test microphone permissions, device selection, local model loading, and transcription end to end.
+- Verify the optional STT bundle includes all runtime binaries/data when `-WithStt` is used.
+- Test app allow-list resolution, confirmation dialogs, and launching of Notepad, Calculator, Explorer, and Paint.
+- Test screen capture on the primary display, including high-DPI and multi-monitor setups.
+- Verify toast placement, timer/reminder behavior, and interaction with the Windows taskbar.
+- Check both themes, fonts, focus behavior, and `Ctrl+Space` while the window is focused.
+- Confirm the SQLite/config/screenshot paths under `%LOCALAPPDATA%` and first-run creation.
+- Test a clean machine without Python installed, and check Windows Defender/SmartScreen behavior for an unsigned build.
+- Sign the executable and verify signature and timestamp handling.
+- Run the packaged app as a standard user and confirm no elevation or hidden remote traffic occurs.
+
+The Linux test run verifies Python logic and headless Qt construction, not Windows packaging or OS integration.
+
+## Project layout
+
+```text
+src/localvoice/
+    app.py              application bootstrap and resource paths
+    config.py           validated local configuration dataclasses
+    storage.py          SQLite notes, to-dos, reminders, export, clear
+    commands.py         deterministic parser and AssistantCore
+    actions.py          allow-listed app launching after confirmation
+    file_search.py      bounded read-only filename search
+    llm.py              loopback-only local drafting client
+    stt.py              local Faster-Whisper adapter and mic recorder
+    paths.py            per-user data locations
+    ui/                 floating window, dialogs, panels, theme, widgets
+    assets/             original app icon
+tests/                  pytest suite
+build/windows/          PyInstaller spec, build script, version resource
+docs/MODEL_SETUP.md     speech and local AI configuration
+```
+
+## Extending the MVP
+
+- Add deterministic intents in `commands.py` and keep the parser testable without Qt.
+- Return a `Proposal` for any system-level action so the UI requires explicit confirmation.
+- Keep adapters local-first. Do not add a remote default endpoint or automatic model download.
+- Add tests for parsing, storage boundaries, and safety checks before wiring new UI.
+- If adding a model downloader, make it a separate, explicit user action with source, checksum, and disk-space information; do not make it automatic.
+
+## Known limitations
+
+- No installer, auto-update, wake word, global hotkey, background listening, or dictation into other applications.
+- No OS-level notification integration; toasts are in-app and transient.
+- Chat history is in memory only and is cleared when the app exits.
+- Timers are not persisted across restarts. Reminders only alert while the app is running.
+- No database encryption. Data is protected by the operating system's user account permissions, not at rest by LocalVoice.
+- No arbitrary app launching, shell commands, browser control, clipboard automation, or accessibility automation.
+- File search matches filenames, not file contents.
+- Screen capture is primary-screen only.
+- The packaged app is a one-folder build and is unsigned unless you sign it.
+
+## License
+
+LocalVoice's own source is MIT. See [LICENSE](LICENSE).
+
+Third-party components keep their own licenses. The packaged app uses PySide6 (LGPLv3/GPLv3/commercial, depending on use). Optional speech and model components such as faster-whisper, CTranslate2, sounddevice, numpy, and any user-supplied models are separate works with their own terms. LocalVoice does not distribute models. If you redistribute a bundle, review the upstream licenses and include the notices they require. The repository was not built on Windows here, so a formal third-party notice bundle for a release has not been assembled or audited.
