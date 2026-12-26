@@ -123,6 +123,19 @@ def test_local_draft_request_and_response(local_server) -> None:
     assert _Handler.received["stream"] is False
 
 
+def test_local_region_request(local_server):
+    _Handler.response_body = {"choices": [{"message": {"content": "A chart."}}]}
+    port = local_server.server_address[1]
+    client = LocalLlmClient(LlmConfig(
+        backend="openai_compatible",
+        endpoint=f"http://127.0.0.1:{port}/v1/chat/completions", model="vision"
+    ))
+    client.image = "data:image/png;base64,ZmFrZQ=="
+    assert client.draft("What is this?") == "A chart."
+    content = _Handler.received["messages"][-1]["content"]
+    assert content[1]["image_url"]["url"] == client.image
+
+
 def test_redirects_are_rejected(local_server) -> None:
     _Handler.location = "http://example.com/collect"
     port = local_server.server_address[1]

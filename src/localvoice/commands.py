@@ -15,7 +15,7 @@ from enum import Enum
 from typing import Any, Callable
 
 from localvoice.config import AppEntry, AssistantConfig
-from localvoice.file_search import FileHit, search_files
+from localvoice.file_search import search_files
 from localvoice.storage import Storage
 from localvoice.timeutil import format_local, parse_iso, to_iso_utc, utc_now
 
@@ -79,9 +79,7 @@ SCREENSHOT_RE = re.compile(
     r"^(?:(?:take|grab)\s+(?:a\s+)?)?(?:screenshot|screen\s?shot|capture\s+(?:the\s+)?screen)$",
     re.IGNORECASE,
 )
-TELEPROMPTER_RE = re.compile(
-    r"^(?:(?:start|open|show)\s+)?(?:the\s+)?teleprompter$", re.IGNORECASE
-)
+TELEPROMPTER_RE = re.compile(r"^(?:(?:start|open|show)\s+)?(?:the\s+)?teleprompter$", re.IGNORECASE)
 SEARCH_PATTERNS = (
     re.compile(
         r"^(?:find|locate)\s+(?:me\s+)?(?:a\s+)?files?\s+(?:named|called|for)\s+(.+)$",
@@ -116,6 +114,23 @@ def parse_command(raw: str, *, now: datetime | None = None) -> Intent:
     if TELEPROMPTER_RE.match(text):
         return Intent(IntentKind.TELEPROMPTER, raw=raw)
 
+    # Normalize spoken durations only for time-based requests.
+    if re.match(r"(?i)^(?:remind me|(?:set |start )?(?:a )?timer|countdown)\b", text):
+        names = dict(
+            zip(
+                "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(),
+                range(1, 21),
+            )
+        )
+        names.update(thirty=30, forty=40, fifty=50, sixty=60)
+        text = re.sub(
+            r"(?i)\b(" + "|".join(names) + r")(?=\s+(?:hours?|minutes?|seconds?|am|pm|to)\b)",
+            lambda m: str(names[m[1].casefold()]),
+            text,
+        )
+    text = re.sub(r"(?i)^remind me (at|in) (.+?) to (.+)$", r"remind me to \3 \1 \2", text)
+    text = re.sub(r"(?i)^add (.+) to (?:my |the )?(?:shopping |to-do )?list$", r"todo: \1", text)
+    text = re.sub(r"(?i)^(?:take|make) a note(?: that| of)?[ :,]+", "note: ", text)
     reminder = REMINDER_RE.match(text)
     if reminder:
         return _parse_reminder(reminder.group(1), raw=raw, now=now or _local_now())
@@ -143,6 +158,9 @@ def parse_command(raw: str, *, now: datetime | None = None) -> Intent:
     if note:
         return Intent(IntentKind.NOTE_ADD, raw=raw, text=note.group(1).strip())
 
+    shopping = re.match(r"(?i)^(?:make|create) (?:a )?shopping list (?:with|of) (.+)$", text)
+    if shopping:
+        return Intent(IntentKind.TODO_ADD, raw=raw, text=shopping[1])
     todo = TODO_RE.match(text)
     if todo:
         return Intent(IntentKind.TODO_ADD, raw=raw, text=todo.group(1).strip())
@@ -237,7 +255,7 @@ class AssistantCore:
         if intent.kind is IntentKind.UNKNOWN:
             return Response(
                 intent.kind,
-                "I did not recognize that command. Type \"help\" for the supported "
+                'I did not recognize that command. Type "help" for the supported '
                 "local commands. LocalVoice never runs arbitrary shell commands.",
                 ok=False,
             )
@@ -248,13 +266,12 @@ class AssistantCore:
                 return Response(
                     intent.kind,
                     "Tell me the timer length in whole units, for example "
-                    "\"timer 5 minutes\" or \"timer 1h 30m\".",
+                    '"timer 5 minutes" or "timer 1h 30m".',
                     ok=False,
                 )
             return Response(
                 intent.kind,
-                f"Timer started for {format_duration(intent.seconds)}. "
-                "It runs while LocalVoice is open.",
+                f"Timer started for {format_duration(intent.seconds)}. It runs while LocalVoice is open.",
                 payload={"seconds": intent.seconds},
             )
         if intent.kind is IntentKind.NOTE_ADD:
@@ -265,10 +282,18 @@ class AssistantCore:
                 payload={"note_id": note.id},
             )
         if intent.kind is IntentKind.TODO_ADD:
+            if re.match(r"(?i)^(?:make|create) (?:a )?shopping list ", raw.strip()):
+                values = [
+                    v.strip() for v in re.split(r",|\s+and\s+", intent.text, flags=re.I) if v.strip()
+                ]
+                todos = [self.storage.add_todo(value) for value in values]
+                return Response(
+                    intent.kind,
+                    f"Added {len(todos)} items to your list.",
+                    payload={"todo_ids": [todo.id for todo in todos]},
+                )
             todo = self.storage.add_todo(intent.text)
-            return Response(
-                intent.kind, f"Added to-do: {todo.text}", payload={"todo_id": todo.id}
-            )
+            return Response(intent.kind, f"Added to-do: {todo.text}", payload={"todo_id": todo.id})
         if intent.kind is IntentKind.REMINDER_ADD:
             return self._handle_reminder(intent)
         if intent.kind is IntentKind.FILE_SEARCH:
@@ -298,12 +323,13 @@ class AssistantCore:
             if self.config.llm.backend == "disabled":
                 return Response(
                     intent.kind,
-                    "Local AI drafting is disabled. Configure an explicit loopback "
-                    "endpoint and model in Settings; no model or remote service is "
-                    "configured by default.",
+                    "Local AI drafting is disabled. Choose installed models in Setup "
+                    "or a loopback server under Local AI.",
                     ok=False,
                 )
-            if not self.config.llm.endpoint or not self.config.llm.model:
+            if (
+                self.config.llm.backend != "installed" and not self.config.llm.endpoint
+            ) or not self.config.llm.model:
                 return Response(
                     intent.kind,
                     "Local AI drafting is enabled but incomplete. Set both the local "
@@ -312,7 +338,7 @@ class AssistantCore:
                 )
             return Response(
                 intent.kind,
-                "Draft prompt ready. Review it before sending it to your local endpoint.",
+                "Draft prompt ready. Review it before sending it to your local model.",
                 payload={"prompt": intent.text},
             )
 
@@ -322,8 +348,8 @@ class AssistantCore:
         if intent.due_at is None:
             return Response(
                 intent.kind,
-                "I need a due time. Try \"remind me to stretch in 10 minutes\" or "
-                "\"remind me to call Sam at 2026-10-24 09:00\".",
+                'I need a due time. Try "remind me to stretch in 10 minutes" or '
+                '"remind me to call Sam at 2026-10-24 09:00".',
                 ok=False,
                 payload={"text": intent.text},
             )
@@ -353,10 +379,7 @@ class AssistantCore:
         )
         if not result.hits:
             details = "; ".join(result.errors)
-            message = (
-                f"No files matching \"{intent.text}\" were found in the configured "
-                "folders."
-            )
+            message = f'No files matching "{intent.text}" were found in the configured folders.'
             if details:
                 message += f" {details}"
             return Response(
@@ -371,7 +394,7 @@ class AssistantCore:
             )
 
         lines = [
-            f"Found {len(result.hits)} file(s) for \"{intent.text}\" "
+            f'Found {len(result.hits)} file(s) for "{intent.text}" '
             f"within {len(result.roots)} configured folder(s):"
         ]
         for hit in result.hits:
@@ -396,18 +419,14 @@ class AssistantCore:
         target = intent.text.casefold().strip()
         target = target[4:].strip() if target.startswith("the ") else target
         match = next(
-            (
-                app
-                for app in enabled
-                if app.id.casefold() == target or app.label.casefold() == target
-            ),
+            (app for app in enabled if app.id.casefold() == target or app.label.casefold() == target),
             None,
         )
         if match is None:
             available = ", ".join(app.label for app in enabled) or "none"
             return Response(
                 intent.kind,
-                f"\"{intent.text}\" is not in the app allow-list. Available apps: "
+                f'"{intent.text}" is not in the app allow-list. Available apps: '
                 f"{available}. Add apps explicitly in the configuration file.",
                 ok=False,
             )
@@ -419,7 +438,7 @@ class AssistantCore:
                 title=f"Open {match.label}?",
                 detail=(
                     f"LocalVoice will launch the allow-listed executable "
-                    f"\"{match.executable}\". No shell is used, and no other app or "
+                    f'"{match.executable}". No shell is used, and no other app or '
                     "command can be launched from this action."
                 ),
                 payload={"app_id": match.id},
@@ -441,9 +460,7 @@ def _parse_reminder(body: str, *, raw: str, now: datetime) -> Intent:
     if due is None:
         in_match = re.search(r"\s+in\s+(.+)$", text, re.IGNORECASE)
         if in_match:
-            seconds = parse_duration(
-                in_match.group(1), max_seconds=365 * 24 * 3600
-            )
+            seconds = parse_duration(in_match.group(1), max_seconds=365 * 24 * 3600)
             if seconds:
                 due = now + timedelta(seconds=seconds)
                 text = text[: in_match.start()].strip()
@@ -508,6 +525,11 @@ def _help_text() -> str:
     return (
         "Local commands:\n"
         "- timer 5 minutes / timer 1h 30m\n"
+        "- start a focus timer / start a stopwatch / pause timer\n"
+        "- show widgets / show menu / show my list\n"
+        "- add milk to my list / take a note buy stamps\n"
+        "- search the web for sunsets / open example.com\n"
+        "- set volume to 30 / next song / show shelf\n"
         "- find file invoice / search files for report\n"
         "- open notepad (asks for confirmation)\n"
         "- note: text / todo: text\n"

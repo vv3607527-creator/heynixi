@@ -13,9 +13,13 @@ transcription is unavailable. Models are never bundled or downloaded.
 from __future__ import annotations
 
 import importlib.util
+import os
+
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
+
+os.environ["HF_HUB_OFFLINE"] = "1"
 
 ROOT = Path(SPECPATH).resolve().parents[1]
 SRC = ROOT / "src"
@@ -24,35 +28,29 @@ LAUNCHER = ROOT / "build" / "windows" / "launcher.py"
 VERSION_FILE = ROOT / "build" / "windows" / "version_info.txt"
 
 datas = [
+    (str(ASSETS / "check.svg"), "localvoice/assets"),
+    (str(ASSETS / "chevron.svg"), "localvoice/assets"),
     (str(ASSETS / "localvoice.png"), "localvoice/assets"),
     (str(ASSETS / "localvoice.ico"), "localvoice/assets"),
 ]
 binaries = []
-hiddenimports = []
+hiddenimports = ["winrt.windows.foundation", "winrt.windows.media.control"]
 
 # Optional local speech stack. Keeping this conditional means the default
 # Windows build remains small and does not imply that STT is configured.
 if importlib.util.find_spec("faster_whisper") is not None:
-    for package in (
-        "faster_whisper",
-        "ctranslate2",
-        "tokenizers",
-        "huggingface_hub",
-        "av",
-        "onnxruntime",
-        "sounddevice",
-        "numpy",
-    ):
-        if importlib.util.find_spec(package) is None:
-            continue
-        try:
-            package_datas, package_binaries, package_hiddenimports = collect_all(package)
-        except Exception as exc:  # Keep a partial optional bundle buildable.
-            print(f"warning: could not collect optional package {package}: {exc}")
-            continue
-        datas += package_datas
-        binaries += package_binaries
-        hiddenimports += package_hiddenimports
+    # The default hooks handle NumPy, PortAudio and ONNX runtime. Importing
+    # every optional conversion tool and test module slows builds and can
+    # trigger network access in unrelated packages.
+    datas += collect_data_files("faster_whisper")
+    binaries += collect_dynamic_libs("ctranslate2")
+    hiddenimports += collect_submodules("av")
+    hiddenimports += ["huggingface_hub.file_download", "huggingface_hub._snapshot_download"]
+    for package in ("faster_whisper", "huggingface_hub", "tokenizers", "ctranslate2", "av"):
+        datas += copy_metadata(package)
+    av_libs = Path(importlib.util.find_spec("av").origin).parent.parent / "av.libs"
+    if av_libs.is_dir():
+        binaries += [(str(lib), "av.libs") for lib in av_libs.glob("*.dll")]
 
 analysis = Analysis(
     [str(LAUNCHER)],

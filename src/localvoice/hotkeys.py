@@ -34,6 +34,8 @@ LLKHF_EXTENDED = 0x01
 MODE_COMMAND = "command"
 MODE_DICTATION = "dictation"
 MODE_HISTORY = "history"
+MODE_RELEASE = "release"
+MODE_CONTINUE = "continue"
 
 REOPEN_GUARD_SECONDS = 0.8
 
@@ -68,6 +70,8 @@ class HotkeyRouter:
         self._right_menu_down = False
         self._guard_seconds = guard_seconds
         self._last_event_at = -1e9
+        self._held = {}
+        self._last_tap = -1e9
 
     @property
     def right_menu_down(self) -> bool:
@@ -95,7 +99,11 @@ class HotkeyRouter:
                     self._last_event_at = now
                     events.append(HotkeyEvent(MODE_DICTATION, now))
             elif vk_code == VK_RCONTROL:
-                if not self._guarded(now):
+                if now - self._last_tap < .38:
+                    self._last_tap = -1e9
+                    self._last_event_at = now
+                    events.append(HotkeyEvent(MODE_CONTINUE, now))
+                elif not self._guarded(now):
                     self._last_event_at = now
                     events.append(HotkeyEvent(MODE_COMMAND, now))
             elif vk_code == VK_F9:
@@ -107,9 +115,18 @@ class HotkeyRouter:
                     # that same combo, not a fresh history request.
                     self._last_event_at = now
                     events.append(HotkeyEvent(MODE_HISTORY, now))
+            if events and events[0].mode in (MODE_COMMAND, MODE_DICTATION):
+                self._held[vk_code] = now
         else:
             if right_menu:
                 self._right_menu_down = False
+            started = self._held.pop(vk_code, None)
+            if started is not None:
+                if now - started >= .4:
+                    events.append(HotkeyEvent(MODE_RELEASE, now))
+                    self._last_event_at = -1e9
+                elif vk_code == VK_RCONTROL:
+                    self._last_tap = started
         return events
 
     def _guarded(self, now: float) -> bool:

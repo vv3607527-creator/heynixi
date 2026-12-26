@@ -18,6 +18,17 @@ from PySide6.QtWidgets import (
 from localvoice.ui.widgets import heading, muted
 
 
+class ScriptView(QTextEdit):
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and not self.textCursor().hasSelection():
+            cursor = self.cursorForPosition(event.position().toPoint())
+            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+            self.setTextCursor(cursor)
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() + self.cursorRect(cursor).top() - self.height() // 3)
+
+
 class TeleprompterWindow(QWidget):
     def __init__(
         self,
@@ -74,14 +85,29 @@ class TeleprompterWindow(QWidget):
         controls.addWidget(close)
         layout.addLayout(controls)
 
-        self.text = QTextEdit()
+        self.text = ScriptView()
         self.text.setReadOnly(True)
         self.text.setPlainText(script)
         self.text.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
         self.text.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self.text, 1)
+        bar = self.text.verticalScrollBar()
+        scrub = QHBoxLayout()
+        previous = QPushButton("Previous line")
+        following = QPushButton("Next line")
+        previous.clicked.connect(lambda: self._step(-1))
+        following.clicked.connect(lambda: self._step(1))
+        self.seek = QSlider(Qt.Orientation.Horizontal)
+        self.seek.setRange(0, bar.maximum())
+        bar.rangeChanged.connect(self.seek.setRange)
+        bar.valueChanged.connect(self.seek.setValue)
+        self.seek.valueChanged.connect(bar.setValue)
+        scrub.addWidget(previous)
+        scrub.addWidget(self.seek, 1)
+        scrub.addWidget(following)
+        layout.addLayout(scrub)
 
-        self.hint = muted("Starting is manual. Use the mouse wheel to scroll yourself.")
+        self.hint = muted("Click a word to jump to it, or drag the slider.")
         layout.addWidget(self.hint)
 
         self._timer = QTimer(self)
@@ -101,8 +127,12 @@ class TeleprompterWindow(QWidget):
     def _apply_spacing(self) -> None:
         spacing = 150 if self.spacing.isChecked() else 112
         self.text.setStyleSheet(
-            f"QTextEdit {{ line-height: {spacing}%; padding: 14px 22px; }}"
+            f"QTextEdit {{ font-size:{self._font_size}pt; line-height: {spacing}%; padding: 14px 22px; }}"
         )
+
+    def _step(self, direction):
+        bar = self.text.verticalScrollBar()
+        bar.setValue(bar.value() + direction * self.text.fontMetrics().lineSpacing())
 
     def _change_font(self, delta: int) -> None:
         self._font_size = max(18, min(96, self._font_size + delta))

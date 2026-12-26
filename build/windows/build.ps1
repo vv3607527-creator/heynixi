@@ -118,9 +118,11 @@ if (-not (Test-Path $AppExe)) {
 foreach ($document in @("LICENSE", "PRIVACY.md", "README.md")) {
     Copy-Item (Join-Path $Root $document) $AppDir -Force
 }
+Copy-Item -LiteralPath (Join-Path $Root "build\windows\Review-Claude.ps1") -Destination $AppDir -Force
 $BundledDocs = Join-Path $AppDir "docs"
 New-Item -ItemType Directory -Path $BundledDocs -Force | Out-Null
 Copy-Item (Join-Path $Root "docs\MODEL_SETUP.md") $BundledDocs -Force
+Copy-Item -LiteralPath (Join-Path $Root "docs\previews") -Destination $BundledDocs -Recurse -Force
 
 if (Test-Path $ZipFile) {
     Remove-Item -Force $ZipFile

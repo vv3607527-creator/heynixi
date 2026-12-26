@@ -11,20 +11,21 @@ import html as html_lib
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
-    QScrollArea,
     QTextEdit,
     QVBoxLayout,
-    QWidget,
 )
 
 from localvoice.storage import Event, Storage
 from localvoice.timeutil import format_local
+from localvoice.ui.face import Eyes, icon_button
 from localvoice.ui.theme import ThemePalette
 
 _KIND_LABELS = {
@@ -32,13 +33,6 @@ _KIND_LABELS = {
     "dictation": "DICTATION",
     "task": "TASK",
     "message": "MESSAGE",
-}
-
-_KIND_COLORS = {
-    "command": ("accent",),
-    "dictation": ("success",),
-    "task": ("accent",),
-    "message": ("warning",),
 }
 
 
@@ -52,51 +46,80 @@ class HistoryWindow(QDialog):
         self.storage = storage
         self._palette = palette
         self.setWindowTitle("Nixi — History")
-        self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
-        self.setMinimumSize(480, 520)
-        self.resize(520, 620)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(9)
-
+        self.setWindowFlags(
+            Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedWidth(560)
+        self.setStyleSheet("""
+            QFrame#Prompt { background:#000; border-radius:25px; }
+            QFrame#Prompt QLineEdit { background:#141518; border:none; color:#F5F6F8;
+                border-radius:20px; font-size:15px; padding:0 16px; }
+            QFrame#Prompt QPushButton { color:#C9CCD2; background:#212226;
+                border:none; border-radius:16px; padding:0 12px; }
+            QFrame#Prompt QPushButton[role=quiet] { padding:0; background:transparent; }
+            QFrame#Prompt QPushButton[role=round] { padding:0; background:#3882F6; border-radius:18px; }
+            QFrame#Prompt QPushButton:hover { background:#313338; }
+            QFrame#Prompt QPushButton:focus { border:1px solid #3882F6; }
+            QFrame#Prompt QTextEdit { border-radius:16px; padding:12px; }
+        """)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        frame = QFrame()
+        frame.setObjectName("Prompt")
+        outer.addWidget(frame)
+        root = QVBoxLayout(frame)
+        root.setContentsMargins(12, 11, 12, 12)
+        root.setSpacing(10)
         header = QHBoxLayout()
-        title = QLabel("History")
-        title.setStyleSheet("font-size: 16px; font-weight: 700;")
-        header.addWidget(title)
-        header.addStretch(1)
-        self.count_label = QLabel()
-        self.count_label.setStyleSheet(f"color: {palette.muted}; font-size: 11px;")
-        header.addWidget(self.count_label)
-        clear = QPushButton("Clear")
-        clear.setProperty("role", "ghost")
-        clear.setToolTip("Delete the local history entries")
-        clear.clicked.connect(self.clear_history)
-        header.addWidget(clear)
-        close = QPushButton("✕")
-        close.setProperty("role", "ghost")
-        close.clicked.connect(self.close)
+        header.setSpacing(8)
+        self.face = Eyes(62, 34, capsule=True)
+        header.addWidget(self.face)
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("Type a command…")
+        self.input.setFixedHeight(40)
+        self.input.returnPressed.connect(self._submit)
+        header.addWidget(self.input, 1)
+        send = icon_button("send", "Run command", 36)
+        send.clicked.connect(self._submit)
+        header.addWidget(send)
+        self.toggle = icon_button("history", "Show or hide history", 30, quiet=True)
+        self.toggle.clicked.connect(self.toggle_list)
+        header.addWidget(self.toggle)
+        close = icon_button("close", "Close", 26, quiet=True)
+        close.clicked.connect(self.hide)
         header.addWidget(close)
+        for b in (send, self.toggle, close):
+            b.setAutoDefault(False)
         root.addLayout(header)
-
+        self.panel = QFrame()
+        body = QVBoxLayout(self.panel)
+        body.setContentsMargins(0, 0, 0, 0)
+        info = QHBoxLayout()
+        self.count_label = QLabel()
+        self.count_label.setStyleSheet("color:#C9CCD2; font-size:13px; padding-left:10px;")
+        info.addWidget(self.count_label)
+        info.addStretch()
+        clear = QPushButton("Clear history")
+        clear.setAutoDefault(False)
+        clear.setFixedHeight(32)
+        clear.clicked.connect(self._confirm_clear)
+        info.addWidget(clear)
+        body.addLayout(info)
         self.view = QTextEdit()
         self.view.setObjectName("Conversation")
         self.view.setReadOnly(True)
-        root.addWidget(self.view, 1)
-
-        input_row = QHBoxLayout()
-        input_row.setSpacing(6)
-        self.input = QLineEdit()
-        self.input.setPlaceholderText("Type a task — e.g. open chrome and search for news")
-        self.input.returnPressed.connect(self._submit)
-        input_row.addWidget(self.input, 1)
-        send = QPushButton("Run")
-        send.setProperty("role", "primary")
-        send.clicked.connect(self._submit)
-        input_row.addWidget(send)
-        root.addLayout(input_row)
-
+        body.addWidget(self.view, 1)
+        root.addWidget(self.panel, 1)
+        self.panel.hide()
+        self.setFixedHeight(63)
         self.refresh()
+
+    def toggle_list(self):
+        show = self.panel.isHidden()
+        self.panel.setVisible(show)
+        self.setFixedHeight(min(500, self.screen().availableGeometry().height() - 110) if show else 63)
+        self.focus_input()
 
     # -- data ------------------------------------------------------------
     def refresh(self) -> None:
@@ -105,7 +128,7 @@ class HistoryWindow(QDialog):
         except Exception:
             events = []
         self._events = events
-        self.count_label.setText(f"{len(events)} entries")
+        self.count_label.setText(f"History    ·    {len(events)} entries")
         colors = {
             "command": self._palette.accent,
             "dictation": self._palette.success,
@@ -128,9 +151,9 @@ class HistoryWindow(QDialog):
             )
             parts.append(
                 "<div style='margin-top: 6px;'>"
-                f"<span style='color:{self._palette.muted}; font-size:10px;'>{when}</span> "
-                f"<span style='color:{color}; font-size:10px; font-weight:700;'>{label}</span> "
-                f"<span style='color:{status_color}; font-size:10px;'>{mark}</span><br>"
+                f"<span style='color:{self._palette.muted}; font-size:11px;'>{when}</span> "
+                f"<span style='color:{color}; font-size:11px; font-weight:700;'>{label}</span> "
+                f"<span style='color:{status_color}; font-size:11px;'>{mark}</span><br>"
                 f"<span style='color:{self._palette.text};'>{safe_title}</span>"
                 + (
                     f"<br><span style='color:{self._palette.muted}; font-size:11px;'>{safe_detail}</span>"
@@ -147,6 +170,17 @@ class HistoryWindow(QDialog):
             )
         self.view.setHtml("".join(parts))
 
+    def _confirm_clear(self):
+        answer = QMessageBox.question(
+            self,
+            "Clear history?",
+            "Delete all local history entries?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.clear_history()
+
     def clear_history(self) -> None:
         try:
             self.storage.clear_events()
@@ -162,11 +196,14 @@ class HistoryWindow(QDialog):
         if not text:
             return
         self.input.clear()
+        self.hide()
         self.command_submitted.emit(text)
 
     # -- behaviour ---------------------------------------------------------
     def showEvent(self, event) -> None:  # noqa: ANN001
         super().showEvent(event)
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.move(screen.center().x() - self.width() // 2, screen.top() + 72)
         self.refresh()
 
     def reject(self) -> None:  # Esc and the close button behave like a toggle

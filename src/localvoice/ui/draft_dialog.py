@@ -50,40 +50,51 @@ class DraftDialog(QDialog):
         super().__init__(parent)
         self.client = client
         self._worker: DraftWorker | None = None
-        self.setWindowTitle("Draft with a local model")
+        explain = bool(client.image)
+        self.setWindowTitle("Explain this" if explain else "Write")
         self.setMinimumSize(600, 520)
         self.resize(640, 560)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 14)
         layout.setSpacing(9)
-        layout.addWidget(heading("Local draft"))
+        layout.addWidget(heading("Explain this" if explain else "Write"))
         status = llm_status(client.config)
-        layout.addWidget(muted(status.detail))
+        detail = status.detail
+        if explain and client.config.backend == "installed" and client.config.vision_model:
+            detail = client.config.vision_model + "   ·   Vision on this PC"
+        layout.addWidget(muted(detail))
 
         layout.addWidget(QLabel("Prompt"))
         self.prompt = QPlainTextEdit()
         self.prompt.setPlaceholderText(
-            "Describe the draft you need. The prompt is sent only to your configured "
-            "loopback endpoint."
+            "What would you like to know about this area?"
+            if explain
+            else "Describe what you want to write."
         )
         self.prompt.setPlainText(initial_prompt)
         self.prompt.setMinimumHeight(110)
         layout.addWidget(self.prompt)
 
         actions = QHBoxLayout()
-        self.draft_button = QPushButton("Draft")
+        self.draft_button = QPushButton("Explain" if explain else "Draft")
         self.draft_button.setProperty("role", "primary")
         self.draft_button.clicked.connect(self._start_draft)
         actions.addWidget(self.draft_button)
-        self.status_label = muted("Nothing is sent until you press Draft.")
+        self.status_label = muted(
+            "Explain sends the selection to your local vision model."
+            if explain
+            else "Nothing is sent until you press Draft."
+        )
         actions.addWidget(self.status_label, 1)
         layout.addLayout(actions)
 
         layout.addWidget(QLabel("Result"))
         self.result = QPlainTextEdit()
         self.result.setReadOnly(True)
-        self.result.setPlaceholderText("The local model's draft appears here.")
+        self.result.setPlaceholderText(
+            "Your answer will appear here." if explain else "Your draft will appear here."
+        )
         layout.addWidget(self.result, 1)
 
         footer = QHBoxLayout()
@@ -91,6 +102,10 @@ class DraftDialog(QDialog):
         self.copy_button.setEnabled(False)
         self.copy_button.clicked.connect(self._copy_result)
         footer.addWidget(self.copy_button)
+        self.insert_button = QPushButton("Insert in app")
+        self.insert_button.setEnabled(False)
+        self.insert_button.clicked.connect(self.accept)
+        footer.addWidget(self.insert_button)
         footer.addStretch(1)
         close = QPushButton("Close")
         close.clicked.connect(self.reject)
@@ -113,8 +128,9 @@ class DraftDialog(QDialog):
             return
         self.result.clear()
         self.copy_button.setEnabled(False)
+        self.insert_button.setEnabled(False)
         self.draft_button.setEnabled(False)
-        self.status_label.setText("Waiting for the local endpoint…")
+        self.status_label.setText("Asking the local model…")
         self._worker = DraftWorker(self.client, prompt, self)
         self._worker.succeeded.connect(self._on_success)
         self._worker.failed.connect(self._on_failure)
@@ -124,7 +140,8 @@ class DraftDialog(QDialog):
     def _on_success(self, text: str) -> None:
         self.result.setPlainText(text)
         self.copy_button.setEnabled(True)
-        self.status_label.setText("Draft received from the local endpoint.")
+        self.insert_button.setEnabled(True)
+        self.status_label.setText("Response ready.")
 
     def _on_failure(self, message: str) -> None:
         self.status_label.setText(message)
@@ -146,7 +163,7 @@ class DraftDialog(QDialog):
             QMessageBox.information(
                 self,
                 "Local request in progress",
-                "Wait for the local endpoint request to finish before closing.",
+                "Wait for the local model to finish before closing.",
             )
             return
         super().reject()

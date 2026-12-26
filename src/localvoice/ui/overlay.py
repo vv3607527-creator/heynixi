@@ -1,40 +1,40 @@
-"""The animated working layer: a floating, always-on-top "pill".
-
-States:
-
-* ``listening``  — pulsing dots, red — voice is being recorded
-* ``transcribing`` — amber dots — Whisper is decoding locally
-* ``working``    — moving dots plus the live step list — a task is running
-* ``success``    — green check + summary, fades out after a short pause
-* ``stopped``    — red status with the failing step and a Retry button
-* ``messages``   — message pins from WhatsApp/Slack/Teams appear as cards
-
-The window never takes keyboard focus (WS_EX_NOACTIVATE on Windows), so
-dictation and tasks keep typing into whatever app the user already has in
-front. All animation is a light 60–140 ms QTimer repaint.
-"""
+"""Persistent, non-activating voice notch and message cards."""
 
 from __future__ import annotations
 
 import ctypes
-import html as html_lib
+import math
 import sys
 
-from PySide6.QtCore import QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import QColor, QPainter, QPen, QRegion
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSizePolicy,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from localvoice.config import SURFACES
+from localvoice.ui.hologram import glass
 from localvoice.messaging import MessagePin
-from localvoice.ui.theme import ThemePalette
+from localvoice.ui.face import Eyes, icon_button, line_icon, notch_path
+from localvoice.ui.notch_deck import NotchDeck, Ring, chip, clear_layout, label
+from localvoice.ui.theme import ThemePalette, palette_for
 
 MODE_IDLE = "idle"
 MODE_LISTENING = "listening"
@@ -65,7 +65,8 @@ class AnimatedDots(QWidget):
         self._tick = QTimer(self)
         self._tick.setInterval(80)
         self._tick.timeout.connect(self._advance)
-        self.setFixedSize(46, 22)
+        self.setFixedSize(28, 24)
+        self.wave = False
 
     def start(self) -> None:
         self._tick.start()
@@ -86,24 +87,27 @@ class AnimatedDots(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: ANN001
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        for i, offset in enumerate((0.0, 0.12, 0.24)):
-            phase = (self._t + offset) % 1.0
-            lift = max(0.0, 1.0 - abs(phase * 2 - 1)) * 7.0
-            color = QColor(self._palette.accent)
-            if i == 1:
-                color = color.lighter(118)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(color)
-            painter.drawEllipse(QPointF(9 + 14 * i, 15 - lift), 3.4, 3.4)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i in range(5 if self.wave else 3):
+            y = 0.5 + 0.5 * math.sin(self._t * math.tau - 1.9 * i)
+            color = QColor("#F5F6F8")
+            if self.wave:
+                painter.setBrush(color)
+                h = 6 + 16 * y
+                painter.drawRoundedRect(QRectF(i * 6, 12 - h / 2, 3, h), 1.5, 1.5)
+            else:
+                color.setAlphaF(0.3 + 0.7 * y)
+                painter.setBrush(color)
+                painter.drawEllipse(QPointF(5 + 9 * i, 12), 2.5, 2.5)
         painter.end()
 
 
 class MessageCard(QFrame):
     """One unread chat card: source app, unread count, quick actions."""
 
-    reply_requested = Signal(object)   # MessagePin
-    focus_requested = Signal(object)   # MessagePin
-    dismissed = Signal(object)         # MessagePin
+    reply_requested = Signal(object)  # MessagePin
+    focus_requested = Signal(object)  # MessagePin
+    dismissed = Signal(object)  # MessagePin
 
     def __init__(self, pin: MessagePin, palette: ThemePalette, parent=None):
         super().__init__(parent)
@@ -127,14 +131,15 @@ class MessageCard(QFrame):
         head.addWidget(head_label)
         head.addStretch(1)
         close = QPushButton("×")
-        close.setProperty("role", "ghost")
-        close.setFixedWidth(22)
+        close.setProperty("role", "quiet")
+        close.setFixedSize(24, 24)
         close.clicked.connect(lambda: self.dismissed.emit(self.pin))
         head.addWidget(close)
         layout.addLayout(head)
 
         if pin.channel:
             channel = QLabel(_snippet(pin.channel, 44))
+            channel.setTextFormat(Qt.TextFormat.PlainText)
             channel.setWordWrap(True)
             channel.setStyleSheet(f"color: {palette.muted}; font-size: 10px;")
             layout.addWidget(channel)
@@ -144,6 +149,7 @@ class MessageCard(QFrame):
         if pin.sender:
             message = f"{pin.sender}: {message}"
         snippet = QLabel(_snippet(message, 150))
+        snippet.setTextFormat(Qt.TextFormat.PlainText)
         snippet.setWordWrap(True)
         snippet.setStyleSheet(f"font-size: 11px; color: {palette.muted};")
         layout.addWidget(snippet)
@@ -153,9 +159,11 @@ class MessageCard(QFrame):
         reply = QPushButton("Reply…")
         reply.setProperty("role", "primary")
         reply.clicked.connect(lambda: self.reply_requested.emit(self.pin))
+        reply.setFixedHeight(28)
         actions.addWidget(reply)
         focus = QPushButton("Show")
         focus.clicked.connect(lambda: self.focus_requested.emit(self.pin))
+        focus.setFixedHeight(28)
         actions.addWidget(focus)
         actions.addStretch(1)
         layout.addLayout(actions)
@@ -166,12 +174,7 @@ def _snippet(title: str, limit: int = 120) -> str:
 
 
 class WorkingOverlay(QFrame):
-    """The floating pill.
-
-    The overlay is parented to the application window at runtime so its
-    lifetime is deterministic (destroyed with the parent, never after the
-    QApplication). Construct with ``corner`` to pick the screen corner.
-    """
+    """Top-edge surface. Tool windows remain non-activating even during capture."""
 
     retry_requested = Signal()
     stop_requested = Signal()
@@ -180,299 +183,439 @@ class WorkingOverlay(QFrame):
     pin_focus = Signal(object)
     pin_dismiss = Signal(object)
     open_history = Signal()
+    action = Signal(str)
 
-    def __init__(
-        self,
-        palette: ThemePalette,
-        *,
-        corner: str = "top-right",
-        parent: QWidget | None = None,
-    ):
+    def __init__(self, palette, *, corner="top-center", parent=None):
         super().__init__(parent)
         self.setObjectName("WorkingOverlay")
-        self._palette = palette
+        self.setWindowTitle("Nixi — Notch")
+        self._palette = palette_for("dark")
         self._corner = corner
+        self.enabled = True
         self._mode = MODE_IDLE
-        self._detail = ""
-        self._steps: list[str] = []
-        self._pins: list[MessagePin] = []
-        self.setFixedSize(320, 120)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-
-        flags = (
+        self._steps = []
+        self._pins = []
+        self._glass = False
+        self._floating = None
+        self._drag = None
+        self._expanded = False
+        self._retryable = False
+        self._target = QSize(272, 48)
+        self.setWindowFlags(
             Qt.WindowType.Tool
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
-        self.setWindowFlags(flags)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 12, 12, 12)
-
-        body = QFrame()
-        body.setObjectName("OverlayBody")
-        self._body = body
-        outer.addWidget(body)
-
-        layout = QVBoxLayout(body)
-        layout.setContentsMargins(14, 10, 12, 11)
-        layout.setSpacing(7)
-
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        self.dots = AnimatedDots(palette)
-        head.addWidget(self.dots)
-        self.state_label = QLabel()
-        self.state_label.setStyleSheet("font-weight: 700; font-size: 13px;")
-        head.addWidget(self.state_label, 1)
-
-        self.history_button = QPushButton("History")
-        self.history_button.setProperty("role", "ghost")
-        self.history_button.clicked.connect(self.open_history.emit)
-        head.addWidget(self.history_button)
-
-        self.stop_button = QPushButton("Stop")
-        self.stop_button.setProperty("role", "danger")
-        self.stop_button.clicked.connect(self.stop_requested.emit)
-        self.stop_button.setVisible(False)
-        head.addWidget(self.stop_button)
-
-        self.retry_button = QPushButton("Retry")
-        self.retry_button.setProperty("role", "primary")
-        self.retry_button.clicked.connect(self.retry_requested.emit)
-        self.retry_button.setVisible(False)
-        head.addWidget(self.retry_button)
-        layout.addLayout(head)
-
-        self.detail_label = QLabel()
-        self.detail_label.setWordWrap(True)
-        self.detail_label.setStyleSheet("font-size: 12px;")
-        layout.addWidget(self.detail_label)
-
-        self.steps_label = QLabel()
-        self.steps_label.setWordWrap(True)
-        self.steps_label.setStyleSheet(f"font-size: 11px; color: {palette.muted};")
-        layout.addWidget(self.steps_label)
-
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAcceptDrops(True)
+        self.setStyleSheet("""
+            #WorkingOverlay #MessageCard QLabel { color:#F5F6F8; }
+            #WorkingOverlay QFrame#NotchCard { background:#141518; border-radius:20px; }
+            #WorkingOverlay QPushButton { color:#F5F6F8; background:#2A2C31; padding:0 11px;
+                border:0; border-radius:14px; font-size:13px; font-weight:600; }
+            #WorkingOverlay QPushButton[role=round] { padding:0; background:#1D1D1D; border-radius:17px; }
+            #WorkingOverlay QPushButton[role=quiet] { padding:0; background:transparent; border-radius:12px; }
+            #WorkingOverlay QPushButton[role=tile] { padding:0 4px; background:#1D1F23; font-size:11px; }
+            #WorkingOverlay QPushButton[role=todo], #WorkingOverlay QPushButton[role=complete] {
+                text-align:left; padding:0 8px; border-radius:8px; font-size:12px; background:#1D1F23; }
+            #WorkingOverlay QPushButton[role=complete] { background:#193B2B; color:#A7ADB6; text-decoration:line-through; }
+            #WorkingOverlay QPushButton[role=stop] { background:#D93630; }
+            #WorkingOverlay QPushButton[role=primary], #WorkingOverlay QPushButton[role=blue] { background:#3882F6; }
+            #WorkingOverlay QPushButton:hover, #WorkingOverlay QPushButton[role=quiet]:hover,
+            #WorkingOverlay QPushButton[role=round]:hover { background:#41444D; }
+            #WorkingOverlay QPushButton:pressed { background:#3882F6; }
+            #WorkingOverlay QSlider::groove:horizontal { background:#2A2C31; height:4px; border-radius:2px; }
+            #WorkingOverlay QSlider::sub-page:horizontal { background:white; }
+            #WorkingOverlay QSlider::handle:horizontal { background:white; width:10px; margin:-3px 0; border-radius:5px; }
+        """)
+        self.deck = NotchDeck(self)
+        self.deck.action.connect(self.action.emit)
+        self.deck.hide()
+        self.mini = QWidget(self)
+        self.eyes = Eyes(98, 48)
+        self.eyes.setParent(self.mini)
+        self.eyes.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.state_label = label("", size=15, bold=True)
+        self.detail_label = label("", size=12, color="#A7ADB6")
+        self.steps_label = label("", size=12, color="#8E939C")
+        self.indicator = QWidget(self.mini)
+        row = QHBoxLayout(self.indicator)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        info = QVBoxLayout()
+        info.setSpacing(0)
+        info.setContentsMargins(0, 0, 0, 0)
+        info.addWidget(self.state_label)
+        info.addWidget(self.detail_label)
+        row.addLayout(info, 1)
+        self.ring = Ring(24)
+        row.addWidget(self.ring)
+        self.dots = AnimatedDots(self._palette)
+        row.addWidget(self.dots)
+        self.check = QLabel()
+        self.check.setPixmap(line_icon("check", "#3882F6", 22).pixmap(22, 22))
+        row.addWidget(self.check)
+        self.stop_button = chip("Stop", self.stop_requested.emit, "stop")
+        self.retry_button = chip("Retry", self.retry_requested.emit, "blue")
+        self.dismiss_button = icon_button("close", "Dismiss", 24, quiet=True)
+        self.dismiss_button.clicked.connect(self.collapse)
+        for button in (self.stop_button, self.retry_button, self.dismiss_button):
+            row.addWidget(button)
         self.cards_host = QWidget()
-        cards_layout = QVBoxLayout(self.cards_host)
-        cards_layout.setContentsMargins(0, 2, 0, 0)
-        cards_layout.setSpacing(6)
-        layout.addWidget(self.cards_host)
+        layout = QVBoxLayout(self.cards_host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        self.cards = QScrollArea(self)
+        self.cards.setWidget(self.cards_host)
+        self.cards.setWidgetResizable(True)
+        self.cards.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.cards.setStyleSheet(
+            "QScrollArea, QScrollArea > QWidget > QWidget {background:transparent;border:0}"
+        )
+        self.cards.hide()
+        self._autohide = QTimer(self, singleShot=True)
+        self._autohide.timeout.connect(self.collapse)
+        self._leave = QTimer(self, singleShot=True)
+        self._leave.timeout.connect(self._tuck)
+        self._motion = QVariantAnimation(self)
+        self._motion.setDuration(300)
+        self._motion.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._motion.valueChanged.connect(self._size)
+        self._motion.finished.connect(self._finish)
+        self.setFixedSize(272, 48)
+        self.set_mode(MODE_IDLE)
 
-        self._autohide = QTimer(self)
-        self._autohide.setSingleShot(True)
-        self._autohide.timeout.connect(self.hide)
-
-        self._hide_cards_later = QTimer(self)
-        self._hide_cards_later.setSingleShot(True)
-        self._hide_cards_later.timeout.connect(self._maybe_auto_hide_cards)
-
-        # The body styling depends on mode; keep a neutral default.
-        self._apply_mode(MODE_IDLE)
-        self._position()
-
-    # -- mode handling ---------------------------------------------------
     @property
-    def mode(self) -> str:
+    def mode(self):
         return self._mode
 
-    def set_mode(
-        self,
-        mode: str,
-        detail: str = "",
-        *,
-        auto_hide_ms: int = 0,
-    ) -> None:
-        self._apply_mode(mode)
-        self._detail = detail
-        self.detail_label.setText(detail)
-        if auto_hide_ms > 0:
-            self._autohide.start(auto_hide_ms)
-        elif mode in (MODE_IDLE,):
-            self._autohide.stop()
+    def configure(self, config):
+        self.enabled = config.overlay.enabled
+        self.deck.config = config.overlay
+        self.deck.apps = [
+            a.label
+            for a in config.apps
+            if a.enabled and (sys.platform in a.platforms or "all" in a.platforms)
+        ]
+        self.eyes.color = config.overlay.eye_color
+        self.setWindowOpacity(config.overlay.opacity / 100)
+        self.deck.card.setStyleSheet(
+            "QFrame#NotchCard{background:rgba(25,30,40,146);border-radius:20px;}"
+            if config.overlay.surface == "Glass"
+            else ""
+        )
+        self._apply_glass()
+        self.deck.configure()
+        if config.overlay.corner != self._corner:
+            self._corner = config.overlay.corner
+            self._floating = None
+        if self.enabled:
+            self.collapse()
+        else:
+            self.hide()
 
-    def _apply_mode(self, mode: str) -> None:
-        palette = self._palette
+    def set_mode(self, mode, detail="", *, auto_hide_ms=0):
+        self._autohide.stop()
+        self._leave.stop()
         self._mode = mode
-        accent = palette.accent
-        if mode == MODE_LISTENING:
-            accent = palette.danger
-        elif mode == MODE_TRANSCRIBING:
-            accent = palette.warning
-        elif mode == MODE_SUCCESS:
-            accent = palette.success
-        elif mode == MODE_STOPPED:
-            accent = palette.danger
-
-        self._body.setStyleSheet(
-            "QFrame#OverlayBody {"
-            f" background: {palette.card};"
-            f" border: 2px solid {accent};"
-            " border-radius: 16px;"
-            " }"
+        self._expanded = False
+        self.eyes.mood = "session" if mode == MODE_IDLE and self.deck.session else mode
+        self.deck.hide()
+        self.cards.hide()
+        self.mini.show()
+        idle = mode == MODE_IDLE
+        session = self.deck.session if idle else None
+        self.ring.session = session
+        self.ring.setVisible(session is not None)
+        self.check.setVisible(mode == MODE_SUCCESS)
+        self.stop_button.setVisible(
+            mode in (MODE_WORKING, MODE_LISTENING)
+            or bool(self.deck.voice_mode and mode == MODE_TRANSCRIBING)
         )
-        title = MODE_TITLES.get(mode, "")
-        self.state_label.setText(title)
-        self.state_label.setStyleSheet(
-            f"font-weight: 700; font-size: 13px; color: {accent};"
+        self.stop_button.setText(
+            "Done" if mode == MODE_LISTENING and not self.deck.voice_mode else "Stop"
         )
-        if mode in (MODE_LISTENING, MODE_TRANSCRIBING, MODE_WORKING):
+        self.retry_button.setVisible(mode == MODE_STOPPED and self._retryable)
+        self.dismiss_button.setVisible(mode == MODE_STOPPED)
+        busy = mode in (MODE_LISTENING, MODE_TRANSCRIBING, MODE_WORKING)
+        self.dots.setVisible(busy)
+        self.dots.wave = mode == MODE_LISTENING
+        if busy:
             self.dots.start()
         else:
             self.dots.stop()
-
-        self.stop_button.setVisible(mode == MODE_WORKING)
-        self.retry_button.setVisible(mode == MODE_STOPPED)
-        self.history_button.setText("Hide" if self.isVisible() else "History")
-
-    # -- steps -----------------------------------------------------------
-    def show_plan_steps(self, labels: list[str]) -> None:
-        self._steps = list(labels)
-        if labels:
-            self.set_mode(
-                MODE_WORKING,
-                f"{len(labels)} step{'s' if len(labels) != 1 else ''} planned.",
+        self.indicator.setVisible(not idle or session is not None)
+        self.detail_label.setVisible(mode in (MODE_STOPPED, MODE_WORKING))
+        self.detail_label.setWordWrap(mode == MODE_STOPPED)
+        self.detail_label.setText(detail)
+        self.indicator.setToolTip(detail)
+        title = MODE_TITLES[mode]
+        if session:
+            title = f"{session.kind}   {session.display}"
+        elif mode in (MODE_SUCCESS, MODE_LISTENING):
+            title = detail or title
+        self.state_label.setText(
+            self.state_label.fontMetrics().elidedText(
+                title, Qt.TextElideMode.ElideRight, 310 if mode == MODE_SUCCESS else 210
             )
-            self._render_steps()
-
-    def _render_steps(self) -> None:
-        if not self._steps:
-            self.steps_label.setText("")
-            return
-        joined = html_lib.escape(" → ".join(self._steps))
-        self.steps_label.setText(joined)
-
-    def begin_step(self, index: int, total: int, label: str) -> None:
-        esc = html_lib.escape(label)
-        self.detail_label.setText(f"<b>[{index + 1}/{total}]</b> {esc}")
-
-    def finish_step(self, index: int, detail: str) -> None:
-        if index == len(self._steps) - 1:
-            self._steps = []
-            self._render_steps()
-        if not isinstance(detail, str):
-            detail = str(detail)
-        self.set_mode(MODE_WORKING, detail)
-
-    def fail_step(self, index: int, label: str, message: str) -> None:
-        self._steps = []
-        self._render_steps()
-        self.set_mode(
-            MODE_STOPPED,
-            f"Stopped at step [{index + 1}]: {label}\n{message}",
         )
-        self._position()
+        if idle:
+            w = 272 if not session else 292
+        elif mode == MODE_STOPPED:
+            w = 512
+        else:
+            w = 472
+        height = 48
+        if mode == MODE_STOPPED:
+            height = min(160, max(68, 38 + self.detail_label.heightForWidth(290)))
+        self.mini.setFixedSize(w - 32, height)
+        self.eyes.move((w - 130) // 2 if idle and not session else -15, (height - 48) // 2)
+        self.indicator.setGeometry(74, 0, w - 122, height)
+        self._resize_to(w, height)
+        if auto_hide_ms:
+            self._autohide.start(auto_hide_ms)
+        elif mode == MODE_STOPPED:
+            self._autohide.start(10000)
 
-    def report_success(self, summary: str, steps: int) -> None:
-        _ = steps
+    def tick(self):
+        session = self.deck.session
+        if session is not None:
+            self.deck.tick()
+            if self._mode == MODE_IDLE and not self._expanded:
+                self.state_label.setText(f"{session.kind}   {session.display}")
+                self.ring.update()
+
+    def expand(self, name="Home", *, timeout=0):
+        if self._mode in (MODE_LISTENING, MODE_TRANSCRIBING, MODE_WORKING):
+            return
+        self._autohide.stop()
+        self._leave.stop()
+        self._mode = MODE_IDLE
+        self._expanded = True
+        self.mini.hide()
+        self.deck.show_page(name)
+        self.deck.show()
+        extra = 0
+        if self._pins and name == "Home":
+            extra = min(360, self.cards_host.sizeHint().height() + 6)
+            self.cards.setGeometry(26, self.deck.height() - 4, 540, extra - 6)
+            self.cards.show()
+        else:
+            self.cards.hide()
+        self._resize_to(592, self.deck.height() + extra)
+        self.show_pill()
+        if timeout:
+            self._leave.start(timeout)
+
+    def collapse(self):
+        self.set_mode(MODE_IDLE)
+
+    def _tuck(self):
+        if self._expanded and not self.underMouse() and self._drag is None:
+            self.collapse()
+
+    def enterEvent(self, event):
+        self._leave.stop()
+        if self._mode == MODE_IDLE and not self._expanded:
+            self.expand("Session" if self.deck.session else "Home")
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        if self._expanded:
+            self._leave.start(360)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            self.expand("Menu")
+        elif event.button() == Qt.MouseButton.LeftButton:
+            self._drag = event.globalPosition().toPoint(), self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event):
+        if self._drag:
+            start, origin = self._drag
+            delta = event.globalPosition().toPoint() - start
+            if delta.manhattanLength() > QApplication.startDragDistance():
+                self._floating = origin + delta + QPoint(self.width() // 2, 0)
+                self._mask_glass()
+                self._position()
+                self.update()
+
+    def mouseReleaseEvent(self, event):
+        if self._drag:
+            distance = (event.globalPosition().toPoint() - self._drag[0]).manhattanLength()
+            self._drag = None
+            if distance < QApplication.startDragDistance():
+                if self.mode == MODE_LISTENING:
+                    self.mic_clicked.emit()
+                elif self.mode == MODE_IDLE:
+                    self.expand("Home" if self._expanded else "Menu")
+            elif self.pos().y() <= self.screen().availableGeometry().top() + 8:
+                self.dock()
+            if not self.underMouse():
+                self._leave.start(350)
+
+    def dock(self):
+        self._floating = None
+        self._corner = "top-center"
+        self._mask_glass()
+        self.collapse()
+        self._position()
+        self.update()
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() or event.mimeData().hasText():
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.expand("Shelf")
+
+    def dragLeaveEvent(self, event):
+        self._leave.start(500)
+
+    def dropEvent(self, event):
+        self.deck.receive(event.mimeData())
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self._leave.start(3500)
+
+    def show_plan_steps(self, labels):
+        self._steps = list(labels)
+        self._retryable = True
+        self.steps_label.setText(" → ".join(labels))
+        self.set_mode(MODE_WORKING, f"{len(labels)} steps")
+
+    def begin_step(self, index, total, label):
+        self.detail_label.setText(f"[{index + 1}/{total}] {label}")
+        self.indicator.setToolTip(self.steps_label.text())
+
+    def finish_step(self, index, detail):
+        self.set_mode(MODE_WORKING, str(detail))
+
+    def fail_step(self, index, label, message):
+        self._retryable = True
+        self.set_mode(MODE_STOPPED, f"Stopped at step [{index + 1}]: {label}\n{message}")
+
+    def report_success(self, summary, steps):
+        self._retryable = False
         self.set_mode(MODE_SUCCESS, summary, auto_hide_ms=2800)
-        self._position()
 
-    # -- message pins ------------------------------------------------------
-    def set_pins(self, pins: list[MessagePin]) -> None:
+    def set_pins(self, pins):
         self._pins = list(pins)
-        self._refresh_pins()
-
-    def _refresh_pins(self) -> None:
-        while self.cards_host.layout().count():
-            item = self.cards_host.layout().takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
+        clear_layout(self.cards_host.layout())
         for pin in self._pins:
             card = MessageCard(pin, self._palette, self.cards_host)
             card.reply_requested.connect(self.pin_reply.emit)
             card.focus_requested.connect(self.pin_focus.emit)
             card.dismissed.connect(self.pin_dismiss.emit)
             self.cards_host.layout().addWidget(card)
+            card.show()
+        if self._pins and self.mode == MODE_IDLE:
+            self.expand("Home", timeout=7000)
+        elif not self._pins:
+            self.cards.hide()
 
-        has_cards = bool(self._pins)
-        self.cards_host.setVisible(has_cards)
-        if has_cards and self._mode not in (
-            MODE_WORKING,
-            MODE_LISTENING,
-            MODE_TRANSCRIBING,
-        ):
-            self.set_mode(MODE_IDLE, "New messages are waiting.")
-        self._resize()
-
-    def card_for_pin(self, pin: MessagePin | None) -> MessageCard | None:
-        if pin is None:
-            return None
-        for index in range(self.cards_host.layout().count()):
-            widget = self.cards_host.layout().itemAt(index).widget()
-            if isinstance(widget, MessageCard) and widget.pin is pin:
-                return widget
+    def card_for_pin(self, pin):
+        layout = self.cards_host.layout()
+        for index in range(layout.count()):
+            card = layout.itemAt(index).widget()
+            if card.pin is pin:
+                return card
         return None
 
-    def _maybe_auto_hide_cards(self) -> None:
-        if not self._pins and self._mode == MODE_IDLE:
-            self.hide()
+    def _maybe_auto_hide_cards(self):
+        if not self._pins and self.mode == MODE_IDLE:
+            self.collapse()
 
-    # -- geometry ----------------------------------------------------------
-    def _position(self) -> None:
+    def _resize_to(self, width, height):
+        self._motion.stop()
+        self._target = QSize(width, height)
+        if not self.isVisible() or self.size() == self._target:
+            self._finish()
+            return
+        self._motion.setEasingCurve(
+            QEasingCurve.Type.OutBack if self._expanded else QEasingCurve.Type.OutCubic
+        )
+        if self._expanded:
+            curve = self._motion.easingCurve()
+            curve.setOvershoot(0.65)
+            self._motion.setEasingCurve(curve)
+        self._motion.setStartValue(self.size())
+        self._motion.setEndValue(self._target)
+        self._motion.start()
+
+    def _finish(self):
+        self._size(self._target)
+
+    def _size(self, size):
+        self.setFixedSize(size)
+        self._mask_glass()
+        for child in (self.deck, self.mini):
+            child.move((size.width() - child.width()) // 2, 0)
+        # Hide the controls during the narrow part of the transition.
+        self.deck.setVisible(self._expanded and size.width() > 550 and size.height() > 135)
+        self._position()
+        self.update()
+
+    def _position(self):
         screen = QApplication.primaryScreen()
         if screen is None:
             return
         area = screen.availableGeometry()
-        margin = _CORNER_OFFSET
-        if self._corner == "top-left":
-            self.move(area.left() + margin, area.top() + margin)
-        elif self._corner == "bottom-left":
-            self.move(
-                area.left() + margin,
-                area.bottom() - self.height() - margin,
-            )
-        elif self._corner == "bottom-right":
-            self.move(
-                area.right() - self.width() - margin,
-                area.bottom() - self.height() - margin,
-            )
+        if self._floating is not None:
+            area = (QApplication.screenAt(self._floating) or screen).availableGeometry()
+            x = self._floating.x() - self.width() // 2
+            y = self._floating.y()
+        elif self._corner == "top-center":
+            x, y = area.center().x() + 1 - self.width() // 2, area.top()
         else:
-            self.move(
-                area.right() - self.width() - margin,
-                area.top() + margin,
-            )
+            x = area.left() + 12 if self._corner.endswith("left") else area.right() - self.width() - 12
+            y = area.top() + 12 if self._corner.startswith("top") else area.bottom() - self.height() - 12
+        self.move(
+            max(area.left(), min(x, area.right() + 1 - self.width())),
+            max(area.top(), min(y, area.bottom() + 1 - self.height())),
+        )
 
-    def set_corner(self, corner: str) -> None:
-        self._corner = corner
-        self._position()
-
-    def _resize(self) -> None:
-        total = 0
-        for index in range(self.cards_host.layout().count()):
-            widget = self.cards_host.layout().itemAt(index).widget()
-            if widget is not None:
-                total += widget.sizeHint().height() + 6
-        cards_height = total
-        base = 118 if cards_height == 0 else max(96, 74 + int(cards_height) + 16)
-        self.setFixedSize(self.width(), base)
-        self._position()
-
-    # -- window niceties -----------------------------------------------------
-    def showEvent(self, event) -> None:  # noqa: ANN001
+    def showEvent(self, event):
         super().showEvent(event)
         self._prevent_focus()
+        self._apply_glass()
         self._position()
-        self.history_button.setText("Hide")
 
-    def hideEvent(self, event) -> None:  # noqa: ANN001
-        super().hideEvent(event)
-        self.history_button.setText("History")
+    def show_pill(self):
+        if self.enabled:
+            self._position()
+            self.show()
+            self.raise_()
 
-    def show_pill(self) -> None:
-        self._position()
-        self.show()
-        self.raise_()
+    def closeEvent(self, event):
+        # Windows may close the tool directly when the workspace is tucked away.
+        if self.parent() and not self.parent().isVisible():
+            self.action.emit("Quit")
+        super().closeEvent(event)
 
-    def toggle(self) -> None:
-        if self.isVisible():
-            self.hide()
-        else:
-            self.show_pill()
+    def _outline(self):
+        floating = (
+            self._floating is not None
+            or self._corner != "top-center"
+            or self.deck.config.shape == "Capsule"
+        )
+        return notch_path(self.width(), self.height(), floating)
+
+    def _mask_glass(self):
+        if self._glass:
+            self.setMask(QRegion(self._outline().toFillPolygon().toPolygon()))
+
+    def _apply_glass(self):
+        if self.deck.config.surface == "Glass" and self.isVisible():
+            self._glass = glass(int(self.winId()), True)
+            self._mask_glass()
+        elif self._glass:
+            glass(int(self.winId()), False)
+            self._glass = False
+            self.clearMask()
+        self.update()
 
     def _prevent_focus(self) -> None:  # pragma: no cover - real desktop only
         if sys.platform != "win32":
@@ -488,17 +631,20 @@ class WorkingOverlay(QFrame):
             user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
             user32.GetWindowLongPtrW.argtypes = [ctypes.c_ssize_t, ctypes.c_int]
             user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-            user32.SetWindowLongPtrW.argtypes = [
-                ctypes.c_ssize_t, ctypes.c_int, ctypes.c_ssize_t
-            ]
+            user32.SetWindowLongPtrW.argtypes = [ctypes.c_ssize_t, ctypes.c_int, ctypes.c_ssize_t]
             current = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-            user32.SetWindowLongPtrW(
-                hwnd, GWL_EXSTYLE, current | WS_EX_NOACTIVATE | WS_EX_TOPMOST
-            )
+            user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, current | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
         except Exception:
             pass
 
     def paintEvent(self, _event) -> None:  # noqa: ANN001
-        # The rounded translucent frame is painted by the #OverlayBody child;
-        # nothing extra is needed here, but we must consume the event.
-        pass
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = QColor(SURFACES.get(self.deck.config.surface, "#000000"))
+        path = self._outline()
+        if self.deck.config.surface == "Glass":
+            color.setAlpha(132 if self._glass else 195)
+            p.setPen(QPen(QColor(255, 255, 255, 80), 1.3))
+            p.drawPath(path)
+        p.fillPath(path, color)
+        p.end()

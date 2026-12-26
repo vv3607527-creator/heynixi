@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from string import Template
 
 from PySide6.QtGui import QColor, QPalette
@@ -31,32 +32,32 @@ class ThemePalette:
 PALETTES = {
     "light": ThemePalette(
         name="light",
-        bg="#eef1f5",
+        bg="#F6F6F9",
         card="#ffffff",
-        card2="#f7f8fa",
-        input="#f5f7fa",
-        text="#17202b",
-        muted="#5d6b7c",
-        border="#d7dde6",
-        accent="#2563eb",
-        accent_hover="#1d4ed8",
-        accent_soft="#e4edff",
+        card2="#F6F6F9",
+        input="#FFFFFF",
+        text="#101114",
+        muted="#626972",
+        border="#E3E5E8",
+        accent="#3882F6",
+        accent_hover="#2868CE",
+        accent_soft="#EAF2FE",
         danger="#b42318",
         success="#157347",
         warning="#9a6700",
     ),
     "dark": ThemePalette(
         name="dark",
-        bg="#0b1117",
-        card="#131c25",
-        card2="#18232e",
-        input="#0f1720",
-        text="#e7eef7",
-        muted="#8fa0b3",
-        border="#263442",
-        accent="#2f6fed",
+        bg="#101114",
+        card="#191A1E",
+        card2="#26282D",
+        input="#141518",
+        text="#F5F6F8",
+        muted="#9CA2AD",
+        border="#303238",
+        accent="#3882F6",
         accent_hover="#3b82f6",
-        accent_soft="#163252",
+        accent_soft="#1E3353",
         danger="#ff7b72",
         success="#3fb950",
         warning="#d29922",
@@ -66,7 +67,7 @@ PALETTES = {
 _QSS = Template(
     """
     * {
-        font-family: "Segoe UI Variable", "Segoe UI", "Noto Sans", sans-serif;
+        font-family: "Segoe UI Variable Display", "Segoe UI", "Noto Sans", sans-serif;
         font-size: 13px;
         outline: none;
     }
@@ -76,7 +77,7 @@ _QSS = Template(
     QWidget#Root {
         background: $bg;
         border: 1px solid $border;
-        border-radius: 18px;
+        border-radius: 26px;
     }
     QScrollArea {
         background: transparent;
@@ -108,8 +109,9 @@ _QSS = Template(
         color: $muted;
     }
     QLabel[role="title"] {
-        font-size: 16px;
-        font-weight: 600;
+        font-size: 27px;
+        font-weight: 700;
+        letter-spacing: -1px;
     }
     QLabel[role="section"] {
         font-size: 12px;
@@ -134,13 +136,40 @@ _QSS = Template(
         border-color: $warning;
         color: $warning;
     }
-    QLabel#BrandMark {
-        background: $accent;
-        color: $on_accent;
-        border-radius: 9px;
-        font-size: 12px;
+    QLabel#Wordmark {
+        font-size: 24px;
         font-weight: 700;
+        letter-spacing: -1.1px;
     }
+    QLineEdit#Command {
+        border-radius: 23px;
+        padding: 0 18px;
+        font-size: 15px;
+        background: $bg;
+    }
+    QPushButton[role="send"] {
+        border-radius: 22px;
+        padding: 0;
+        background: $accent;
+        border: none;
+    }
+    QPushButton[role="send"]:hover { background: $accent_hover; }
+    QPushButton[role="ghost"]:checked { background: $accent_soft; }
+    QPushButton:focus { border-color: $accent; }
+    QListWidget#SettingsNav {
+        border: none;
+        padding: 0;
+        background: transparent;
+    }
+    QListWidget#SettingsNav::item {
+        padding: 10px 14px;
+        font-size: 14px;
+        border-radius: 12px;
+        margin: 1px;
+    }
+    QListWidget#SettingsNav::item:selected { background: $accent; color: white; }
+    QListWidget#SettingsNav::item:hover:!selected { background: $card; }
+    QFrame#SettingsSheet { background: $card; border-radius: 20px; }
     QTextEdit#Conversation {
         background: $input;
         border: 1px solid $border;
@@ -153,10 +182,13 @@ _QSS = Template(
         background: $input;
         border: 1px solid $border;
         border-radius: 8px;
-        padding: 6px 8px;
+        padding: 7px 10px;
         selection-background-color: $accent;
         selection-color: $on_accent;
     }
+    QComboBox::drop-down { border: none; width: 25px; }
+    QComboBox::down-arrow { image: url($chevron); width: 14px; height: 14px; }
+    QSpinBox::up-button, QSpinBox::down-button { border: none; width: 22px; }
     QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus,
     QSpinBox:focus, QDateTimeEdit:focus {
         border: 1px solid $accent;
@@ -169,8 +201,9 @@ _QSS = Template(
     QPushButton {
         background: $card2;
         border: 1px solid $border;
-        border-radius: 8px;
-        padding: 7px 12px;
+        border-radius: 16px;
+        padding: 7px 13px;
+        font-weight: 600;
         color: $text;
     }
     QPushButton:hover {
@@ -223,9 +256,9 @@ _QSS = Template(
     }
     QTabWidget::pane {
         border: 1px solid $border;
-        border-radius: 10px;
+        border-radius: 20px;
         background: $card;
-        top: -1px;
+        top: 0px;
         padding: 6px;
     }
     QTabWidget::tab-bar {
@@ -234,8 +267,10 @@ _QSS = Template(
     QTabBar::tab {
         background: transparent;
         color: $muted;
-        padding: 6px 13px;
-        border-radius: 7px;
+        padding: 7px 16px;
+        margin-bottom: 10px;
+        font-weight: 600;
+        border-radius: 16px;
         margin-right: 3px;
     }
     QTabBar::tab:hover {
@@ -243,8 +278,8 @@ _QSS = Template(
         background: $card2;
     }
     QTabBar::tab:selected {
-        color: $accent;
-        background: $accent_soft;
+        color: $bg;
+        background: $text;
         font-weight: 600;
     }
     QListWidget, QTableWidget {
@@ -278,6 +313,7 @@ _QSS = Template(
         background: $input;
     }
     QCheckBox::indicator:checked {
+        image: url($check);
         background: $accent;
         border-color: $accent;
     }
@@ -357,9 +393,9 @@ def palette_for(mode: str) -> ThemePalette:
 
 
 def build_qss(mode: str) -> str:
-    return _QSS.substitute(
-        {key: value for key, value in palette_for(mode).__dict__.items()}
-    )
+    assets = Path(__file__).resolve().parent.parent / "assets"
+    icons = {name: "'" + (assets / (name + ".svg")).as_posix() + "'" for name in ("chevron", "check")}
+    return _QSS.substitute({**palette_for(mode).__dict__, **icons})
 
 
 def apply_theme(app: QApplication, mode: str) -> ThemePalette:

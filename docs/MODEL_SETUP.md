@@ -1,11 +1,35 @@
 # Local model setup
 
-LocalVoice has two independent optional integrations:
+Speech recognition and AI are independent options.
 
 1. **Local speech-to-text** using Faster-Whisper / CTranslate2 and a microphone.
-2. **Local AI drafting** using an OpenAI-compatible server on loopback.
+2. **Local AI** for writing, agent plans and screen questions using local model files or a compatible server on this computer.
 
-Both are disabled by default. LocalVoice does not bundle, download, or update models. You choose and manage every model and local server yourself. Nothing in this document is downloaded or executed by the application.
+Both are disabled by default. No models are bundled or downloaded when you start LocalVoice.
+
+## Setup in the Windows app
+
+### Use existing models
+
+1. Open **Settings → Setup** and press **Rescan** if necessary. LocalVoice checks local folders. Scanning neither starts a model nor contacts a registry.
+2. Select **Speech**, **Writing and agent** and **Screen questions**. A working combination is Whisper Small, Qwen 2.5 3B and Gemma 3 4B. The screen selector lists only models that include a separate vision projector.
+3. Press **Test models** to load Whisper, ask the writing model for a short answer and ask the vision model about a generated blue square. This test leaves the microphone and screen alone. It does not change saved settings or perform any actions from the reply.
+4. Choose **Use selected models**, then **Save settings**. For multilingual dictation, select a multilingual Whisper model and enter `auto` under **Transcription**. For English-only models use `en`.
+5. To turn off writing and vision, choose **Disabled** under **Local AI** and save. Speech has a separate switch under **Transcription**.
+
+The speech selector checks the Hugging Face cache (`HF_HUB_CACHE` or the hub under `HF_HOME`) and the LocalVoice models folder. For a folder elsewhere, browse under **Transcription**. Incomplete folders without `tokenizer.json` are rejected to prevent a tokenizer fetch.
+
+On Windows the AI selectors read existing GGUF files under `OLLAMA_MODELS` or `%USERPROFILE%\.ollama\models`. The app checks manifest entries, file sizes and GGUF signatures. Keep the files and their manifests together. A local llama.cpp engine is also required. LocalVoice detects Jan’s versioned Windows x64 backends, or `llama-server.exe` in the llama.cpp folders under Program Files or LocalAppData. The engine must support offline mode and the selected model architecture. The installed-model option works with Ollama closed.
+
+### Optional downloads
+
+Open **Optional downloads** only if you want new files. GPU support depends on your hardware and installed drivers.
+
+1. For speech select a multilingual model and **Download Whisper**. Setup gets the selected revision from Systran’s Faster-Whisper repositories on Hugging Face. It checks disk space and verifies the model weights against the repository’s SHA-256 checksum. A partial file can resume when you select Download again. The models folder lives under the LocalVoice data folder.
+2. For writing and job planning, start [Ollama](https://ollama.com/download/windows) on this computer. Choose the model and press **Download AI**. Vision uses Gemma 3 4B and supports image questions. Ollama handles model storage and downloads through its local pull API. You can also use an existing compatible server under **Local AI**.
+3. **Save settings** activates the selected models. Cancel leaves the settings unchanged. Files already downloaded remain on disk. Large models may take time to load. The first request can be slow on CPU.
+
+To set up your own folders and server manually, follow the steps below.
 
 The data folder is normally `%LOCALAPPDATA%\LocalVoice`. Configuration lives in `config.json` there. Most settings can be changed through **Settings**; close the app before hand-editing the JSON.
 
@@ -23,7 +47,7 @@ This installs `faster-whisper`, `sounddevice`, and `numpy`. On Windows, `soundde
 
 ### 2. Obtain an existing local model folder
 
-LocalVoice expects a **CTranslate2 / Faster-Whisper model directory that already exists on disk**. The folder must contain `model.bin`. A normal converted Whisper model also contains files such as `config.json`, `tokenizer.json`, and a preprocessor configuration.
+LocalVoice expects a **CTranslate2 / Faster-Whisper model directory that already exists on disk**. Choose a complete folder with `model.bin`, `tokenizer.json`, `config.json` and the associated vocabulary.
 
 Choose one of these approaches:
 
@@ -69,8 +93,7 @@ CPU `int8` is the safest starting point. GPU failures are reported as local mode
 
 - Hold the microphone button, then release to transcribe.
 - `Ctrl+Space` toggles recording while the LocalVoice window is focused. This is not a global hotkey.
-- Audio is mono float32 at 16 kHz, held in memory and written to a temporary WAV only for local decoding.
-- The temporary WAV is deleted after transcription. No recording history is kept.
+- Audio is passed to the model in memory as mono float32 at 16 kHz. No recording files are created.
 - A recording is capped at three minutes. If you hit the cap, only the captured portion is transcribed.
 - The transcript appears in the command field. It is never executed automatically.
 
@@ -89,7 +112,7 @@ CPU `int8` is the safest starting point. GPU failures are reported as local mode
 
 ## Part 2: local AI drafting
 
-LocalVoice is a client only. It does **not** ship an inference engine or a language model. You run an OpenAI-compatible chat-completions server on the same machine.
+LocalVoice ships without a language model or llama.cpp engine. With **Installed models** selected, each request starts an existing local engine in offline mode with a temporary loopback address and a fresh API key. LocalVoice stops the engine when the request finishes. The following instructions cover your own separately running server.
 
 ### Endpoint requirements
 
@@ -100,7 +123,7 @@ The endpoint must:
 - serve an OpenAI-compatible `POST` chat-completions response;
 - be reachable without URL credentials or API-key headers.
 
-LocalVoice rejects non-loopback hosts, credentials in the URL, fragments, redirects, and proxy use. It does not call an endpoint at startup. A request is made only when you press **Draft** in the explicit drafting dialog.
+LocalVoice rejects non-loopback hosts, credentials in the URL, fragments, redirects, and proxy use. It does not call an endpoint at startup. Local AI requests come from Write, selected screen explanations, agent planning and drafting, and opt-in Polished dictation.
 
 The response may contain:
 
@@ -108,7 +131,7 @@ The response may contain:
 - `choices[0].text`;
 - a top-level `response` string.
 
-Responses are limited to 4 MiB. Streaming, tool calling, and multimodal input are not implemented.
+Responses are limited to 4 MiB. Explain this sends a selected image and a question to a compatible vision model. Streaming and direct model tool calls are disabled.
 
 ### Example: Ollama
 
@@ -119,7 +142,7 @@ Endpoint: http://127.0.0.1:11434/v1/chat/completions
 Model:    llama3.2
 ```
 
-Use the actual model name reported by your Ollama installation. Pulling the model is an external network action you choose; LocalVoice never performs it.
+Use the actual model name reported by your Ollama installation. Setup requests an Ollama pull only when you explicitly choose **Download AI**.
 
 ### Example: llama.cpp server
 
@@ -153,7 +176,7 @@ The optional system prompt is sent with each request. Keep it short and local. D
 
 | Symptom | Check |
 |---|---|
-| `AI off` / "Disabled" | Select the backend and save an endpoint and model |
+| `AI off` / "Disabled" | Use Setup to select installed models, or save an endpoint and model under Local AI |
 | "Only loopback endpoints are accepted" | Use `127.0.0.1`, `localhost`, or `::1`; not a LAN IP or DNS name |
 | "Credentials are not allowed" | Remove username/password from the URL; LocalVoice has no auth-header setting |
 | "Could not reach the local endpoint" | Is the server running, on the right port, and using the full `/v1/chat/completions` path? |

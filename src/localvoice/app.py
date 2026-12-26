@@ -8,12 +8,13 @@ import sys
 from pathlib import Path
 
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from localvoice import APP_NAME, __version__
 from localvoice.config import AssistantConfig
 from localvoice.paths import AppPaths
 from localvoice.storage import Storage
+from localvoice.startup import enable as enable_startup
 from localvoice.ui.main_window import MainWindow
 from localvoice.ui.theme import apply_theme
 
@@ -49,14 +50,20 @@ def run(argv: list[str] | None = None) -> int:
     app.setApplicationDisplayName(APP_NAME)
     app.setApplicationVersion(__version__)
     app.setOrganizationName("LocalVoice")
-    app.setQuitOnLastWindowClosed(True)
+    app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
+    if "--review-claude" in app.arguments():
+        from localvoice.ui.permission import main
+        return main()
 
     icon_path = resource_path("localvoice.png")
     if icon_path.is_file():
         app.setWindowIcon(QIcon(str(icon_path)))
 
     paths = AppPaths.default().ensure()
+    # Packaged Windows builds reopen automatically after the user signs in.
+    # Development runs do not alter the machine's startup configuration.
+    enable_startup()
     config = AssistantConfig.load(paths.config_path)
     if not paths.config_path.exists():
         try:
@@ -77,7 +84,28 @@ def run(argv: list[str] | None = None) -> int:
         return 1
 
     window = MainWindow(config, storage, paths)
-    window.show()
+    window.closed.connect(app.quit)
+    if QSystemTrayIcon.isSystemTrayAvailable():
+        tray = QSystemTrayIcon(app.windowIcon(), window)
+        menu = QMenu(window)
+        menu.addAction("Workspace", lambda: window.open_workspace())
+        menu.addAction("Type a command", lambda: window.toggle_history())
+        menu.addAction("Agent", lambda: window.desktop.open_agent())
+        menu.addAction("Hologram", lambda: window.desktop.action("Hologram"))
+        menu.addAction("Setup", lambda: window._open_settings("Setup"))
+        menu.addAction("Settings", lambda: window._open_settings())
+        menu.addSeparator()
+        menu.addAction("Quit", window.close)
+        tray.setContextMenu(menu)
+        tray.setToolTip(config.overlay.name)
+        tray.activated.connect(
+            lambda reason: (
+                window.open_workspace() if reason == QSystemTrayIcon.ActivationReason.Trigger else None
+            )
+        )
+        tray.show()
+        app.aboutToQuit.connect(tray.hide)
+    window.start_desktop()
     app.aboutToQuit.connect(storage.close)
     return app.exec()
 

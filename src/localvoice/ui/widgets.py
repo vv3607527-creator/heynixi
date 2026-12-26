@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from localvoice.ui.qt_utils import WeakShot
@@ -18,7 +18,7 @@ class MicButton(QWidget):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setFixedSize(94, 94)
+        self.setFixedSize(68, 68)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Push to talk")
@@ -110,7 +110,7 @@ class MicButton(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         center = QPointF(self.width() / 2, self.height() / 2)
-        radius = 36.0
+        radius = 26.0
 
         if self._recording:
             for offset, alpha in ((8.0, 45), (15.0, 20)):
@@ -132,7 +132,7 @@ class MicButton(QWidget):
 
         # Microphone glyph drawn with primitives (no image assets required).
         painter.setPen(
-            QPen(QColor(self._palette.on_accent), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            QPen(QColor(self._palette.on_accent), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         )
         painter.setBrush(QColor(self._palette.on_accent))
         capsule = QRectF(center.x() - 5.5, center.y() - 17, 11, 21)

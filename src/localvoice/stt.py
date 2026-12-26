@@ -9,20 +9,14 @@ audio anywhere, and never keeps a recording after transcription.
 from __future__ import annotations
 
 import importlib.util
-import tempfile
 import threading
-import uuid
-import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from localvoice.config import SttConfig
 
-STT_INSTALL_HINT = (
-    "Install the optional local speech dependencies with: "
-    "pip install -e \".[stt]\""
-)
+STT_INSTALL_HINT = 'Install the optional local speech dependencies with: pip install -e ".[stt]"'
 
 
 class SttError(RuntimeError):
@@ -65,8 +59,16 @@ def stt_status(config: SttConfig) -> SttStatus:
         return SttStatus(
             False,
             "unconfigured",
-            f"{model_path} is not a CTranslate2/faster-whisper model folder "
-            "(model.bin is missing).",
+            f"{model_path} is not a CTranslate2/faster-whisper model folder (model.bin is missing).",
+        )
+
+    # With an incomplete local folder Faster-Whisper can fall back to
+    # Tokenizer.from_pretrained, even with local_files_only=True.
+    if not (model_path / "tokenizer.json").is_file():
+        return SttStatus(
+            False,
+            "unconfigured",
+            "Missing tokenizer.json. Choose a complete local Whisper folder.",
         )
 
     missing = [
@@ -95,6 +97,7 @@ class FasterWhisperTranscriber:
         self.config = config
         self.temp_dir = Path(temp_dir)
         self._model: Any = None
+        self._model_lock = threading.Lock()
 
     def _load_model(self) -> Any:
         status = stt_status(self.config)
@@ -118,7 +121,16 @@ class FasterWhisperTranscriber:
             raise SttError(f"Could not load the local speech model: {exc}") from exc
         return self._model
 
+    def check_model(self) -> None:
+        """Load the selected local weights without recording any audio."""
+        with self._model_lock:
+            self._load_model()
+
     def transcribe(self, samples: Any, sample_rate: int) -> str:
+        with self._model_lock:
+            return self._decode(samples, sample_rate)
+
+    def _decode(self, samples: Any, sample_rate: int) -> str:
         if sample_rate <= 0:
             raise SttError("The microphone returned an invalid sample rate.")
         try:
@@ -133,21 +145,18 @@ class FasterWhisperTranscriber:
             audio = audio.mean(axis=1)
         audio = audio.astype(np.float32, copy=False)
 
-        self.temp_dir.mkdir(parents=True, exist_ok=True)
-        wav_path = self.temp_dir / f"stt-{uuid.uuid4().hex}.wav"
+        # Faster-Whisper accepts 16 kHz mono float32 directly. Keep captures
+        # in memory and avoid the file decoder's version-specific PyAV API.
+        if sample_rate != 16_000:
+            length = max(1, round(audio.size * 16_000 / sample_rate))
+            positions = np.arange(length) * (sample_rate / 16_000)
+            audio = np.interp(positions, np.arange(audio.size), audio).astype(np.float32)
+        audio = np.ascontiguousarray(np.clip(audio, -1.0, 1.0))
         try:
-            pcm = np.clip(audio, -1.0, 1.0)
-            pcm = (pcm * 32767.0).astype(np.int16)
-            with wave.open(str(wav_path), "wb") as handle:
-                handle.setnchannels(1)
-                handle.setsampwidth(2)
-                handle.setframerate(int(sample_rate))
-                handle.writeframes(pcm.tobytes())
-
             model = self._load_model()
             language = None if self.config.language.casefold() == "auto" else self.config.language
             segments, _info = model.transcribe(
-                str(wav_path),
+                audio,
                 language=language,
                 beam_size=max(1, int(self.config.beam_size)),
                 vad_filter=True,
@@ -161,11 +170,6 @@ class FasterWhisperTranscriber:
             raise
         except Exception as exc:
             raise SttError(f"Local transcription failed: {exc}") from exc
-        finally:
-            try:
-                wav_path.unlink(missing_ok=True)
-            except OSError:
-                pass
 
 
 class MicrophoneRecorder:
@@ -179,6 +183,7 @@ class MicrophoneRecorder:
         self._frames: list[Any] = []
         self._frame_count = 0
         self._active = False
+        self.microphone = ""
         self.overflow = False
 
     @property
@@ -196,6 +201,7 @@ class MicrophoneRecorder:
         self._frames = []
         self._frame_count = 0
         self.overflow = False
+        self._last_speech = 0
         max_frames = self.sample_rate * self.max_seconds
 
         def callback(indata: Any, _frames: int, _time: Any, status: Any) -> None:
@@ -208,11 +214,28 @@ class MicrophoneRecorder:
                     return
                 self._frames.append(indata.copy())
                 self._frame_count += int(indata.shape[0])
+                if float((indata * indata).mean()) > 0.00008:
+                    self._last_speech = self._frame_count
 
         self._active = True
         stream = None
         try:
+            device = None
+            if self.microphone:
+                device = next(
+                    (
+                        i
+                        for i, d in enumerate(sd.query_devices())
+                        if d["max_input_channels"] and d["name"] == self.microphone
+                    ),
+                    None,
+                )
+                if device is None:
+                    raise ValueError(
+                        "Saved microphone disconnected. Choose another input in Transcription."
+                    )
             stream = sd.InputStream(
+                device=device,
                 samplerate=self.sample_rate,
                 channels=1,
                 dtype="float32",
@@ -226,9 +249,41 @@ class MicrophoneRecorder:
                     stream.close()
                 except Exception:
                     pass
-            raise SttError(f"Could not start the microphone: {exc}") from exc
+            raise SttError(
+                f"Could not start the microphone: {exc}. Check Windows Settings → Privacy & security → Microphone and Sound → Input."
+            ) from exc
 
         self._stream = stream
+
+    def preview_samples(self):
+        import numpy as np
+
+        with self._lock:
+            if not self._active or self._frame_count < self.sample_rate or not self._last_speech:
+                return None
+            frames = []
+            count = 0
+            for frame in reversed(self._frames):
+                frames.append(frame)
+                count += len(frame)
+                if count > 7 * self.sample_rate:
+                    break
+        return np.concatenate(frames[::-1], axis=0)
+
+    def speech_boundary(self) -> tuple[bool, bool]:
+        """Return (speech ended, silent buffer full) for hands-free capture."""
+        with self._lock:
+            silent = self._frame_count - self._last_speech
+            return (
+                bool(
+                    self._last_speech
+                    and (
+                        silent > 0.95 * self.sample_rate
+                        or self._frame_count > 24 * self.sample_rate
+                    )
+                ),
+                bool(not self._last_speech and self._frame_count > 12 * self.sample_rate),
+            )
 
     def stop(self) -> tuple[Any, int]:
         with self._lock:

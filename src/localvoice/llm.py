@@ -1,7 +1,7 @@
 """Explicit local drafting via an OpenAI-compatible loopback endpoint.
 
 No endpoint or model is configured by default. The client is only constructed
-and called after the user presses Draft (or confirms a draft command), never at
+and called for drafting, selected regions and opt-in polished dictation, never at
 startup. Redirects and proxies are disabled so a loopback request cannot be
 silently forwarded to a remote host.
 """
@@ -41,6 +41,14 @@ def llm_status(config: LlmConfig) -> LlmStatus:
             False,
             "Disabled. No local model endpoint is configured, and nothing is sent.",
         )
+    if config.backend == "installed":
+        from localvoice.builtin import installed, runtime
+
+        if runtime() is None:
+            return LlmStatus(False, "A local llama.cpp engine is required. Check Setup.")
+        if config.model not in installed():
+            return LlmStatus(False, "Choose a complete model under Setup.")
+        return LlmStatus(True, f"{config.model}   ·   On this PC via llama.cpp")
     if config.backend != "openai_compatible":
         return LlmStatus(False, "Unknown local AI backend.")
     error = local_endpoint_error(config.endpoint)
@@ -58,6 +66,8 @@ def llm_status(config: LlmConfig) -> LlmStatus:
 class LocalLlmClient:
     def __init__(self, config: LlmConfig, *, opener: urllib.request.OpenerDirector | None = None):
         self.config = config
+        self.image: str | None = None
+        self.cancel = None
         self._opener = opener or urllib.request.build_opener(
             urllib.request.ProxyHandler({}), _NoRedirects()
         )
@@ -65,9 +75,12 @@ class LocalLlmClient:
     def configuration_error(self) -> str | None:
         if self.config.backend == "disabled":
             return (
-                "Local AI drafting is disabled. Configure an explicit loopback "
-                "endpoint and model in Settings."
+                "Local AI drafting is disabled. Choose installed models in Setup "
+                "or a loopback server under Local AI."
             )
+        if self.config.backend == "installed":
+            status = llm_status(self.config)
+            return None if status.configured else status.detail
         if self.config.backend != "openai_compatible":
             return "Unknown local AI backend."
         endpoint_error = local_endpoint_error(self.config.endpoint)
@@ -85,34 +98,51 @@ class LocalLlmClient:
         if not clean_prompt:
             raise LlmError("Enter a prompt to draft.")
 
+        if self.config.backend == "installed":
+            from localvoice.builtin import inference
+
+            model = (self.config.vision_model or self.config.model) if self.image else self.config.model
+            try:
+                with inference(model, vision=bool(self.image), cancel=self.cancel) as (endpoint, token):
+                    return self._request(clean_prompt, endpoint, model, token)
+            except (OSError, ValueError) as exc:
+                raise LlmError(str(exc)) from exc
+        return self._request(clean_prompt, self.config.endpoint.strip(), self.config.model.strip())
+
+    def _request(self, clean_prompt, endpoint, model, token=""):
+        content = clean_prompt
+        if self.image:
+            content = [
+                {"type": "text", "text": clean_prompt},
+                {"type": "image_url", "image_url": {"url": self.image}},
+            ]
         payload = {
-            "model": self.config.model.strip(),
+            "model": model,
             "messages": [
                 {"role": "system", "content": self.config.system_prompt.strip()},
-                {"role": "user", "content": clean_prompt},
+                {"role": "user", "content": content},
             ],
             "temperature": 0.4,
             "stream": False,
         }
+        if token:
+            payload.update(max_tokens=700, temperature=0.15)
         request = urllib.request.Request(
-            self.config.endpoint.strip(),
+            endpoint,
             data=json.dumps(payload).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
                 "Accept": "application/json",
+                **({"Authorization": "Bearer " + token} if token else {}),
             },
             method="POST",
         )
         try:
-            with self._opener.open(
-                request, timeout=max(5, int(self.config.timeout_seconds))
-            ) as response:
+            with self._opener.open(request, timeout=max(5, int(self.config.timeout_seconds))) as response:
                 final_url = response.geturl()
                 final_error = local_endpoint_error(final_url)
                 if final_error:
-                    raise LlmError(
-                        "The local endpoint attempted to leave loopback; response ignored."
-                    )
+                    raise LlmError("The local endpoint attempted to leave loopback; response ignored.")
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             message = (exc.reason or "HTTP error") if exc.reason else "HTTP error"
@@ -135,8 +165,7 @@ class LocalLlmClient:
         text = _extract_text(data)
         if not text:
             raise LlmError(
-                "The local endpoint returned no text. Use an OpenAI-compatible "
-                "chat-completions endpoint."
+                "The local endpoint returned no text. Use an OpenAI-compatible chat-completions endpoint."
             )
         return text
 

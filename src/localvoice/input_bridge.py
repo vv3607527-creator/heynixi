@@ -122,7 +122,8 @@ class WindowsBridge(TextInputBridge):  # pragma: no cover - real desktop only
         title = self.focused_title()
         CF_UNICODETEXT = 13
         GMEM_MOVEABLE = 0x0002
-        size = (len(text) + 1) * 2
+        buffer = ctypes.create_unicode_buffer(text)
+        size = ctypes.sizeof(buffer)
 
         for attempt in (0, 1):
             if user32.OpenClipboard(None):
@@ -144,7 +145,6 @@ class WindowsBridge(TextInputBridge):  # pragma: no cover - real desktop only
                 allocated = None
                 raise BridgeError("Could not lock clipboard memory.")
             try:
-                buffer = ctypes.create_unicode_buffer(text)
                 ctypes.memmove(target, buffer, size)
             finally:
                 kernel32.GlobalUnlock(allocated)

@@ -93,7 +93,7 @@ class PrivacyDialog(QDialog):
         outer.addWidget(self.reset_check)
 
         clear_note = muted(
-            "Clear removes notes, to-dos, reminders, screenshots, exports, and "
+            "Clear removes notes, to-dos, reminders, history, screenshots, exports, and "
             "temporary files. It does not uninstall the app or delete any model you "
             "stored elsewhere. This cannot be undone."
         )
