@@ -396,7 +396,9 @@ class MainWindow(QWidget):
 
     def start_desktop(self):
         if self.overlay and self.overlay.enabled:
-            self.overlay.expand("Home", timeout=3800)
+            # Start in the compact notch. Hovering over it or clicking the eyes
+            # opens the full control panel without flashing it on sign-in.
+            self.overlay.collapse()
         else:
             self.show()
 
