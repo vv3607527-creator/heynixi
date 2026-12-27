@@ -399,6 +399,7 @@ class MainWindow(QWidget):
             # Start in the compact notch. Hovering over it or clicking the eyes
             # opens the full control panel without flashing it on sign-in.
             self.overlay.collapse()
+            self.overlay.show_pill()
         else:
             self.show()
 

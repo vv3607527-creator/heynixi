@@ -47,12 +47,11 @@ def test_start_and_hover(window):
     o = window.overlay
     assert not window.isVisible() and o.isVisible()
     assert o.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
-    assert o.width() == 592 and o.height() == 168 and o.pos().y() == 0
-    o.collapse()
-    o._motion.setCurrentTime(300)
+    assert o.pos().y() == 0 and o.mini.isVisible() and not o.deck.isVisible()
     assert (o.width(), o.height()) == (272, 48)
     o.expand("Home")
     o._motion.setCurrentTime(300)
+    assert (o.width(), o.height()) == (592, 168)
     assert o.deck.isVisible()
     buttons = {b.text(): b for b in o.deck.card.findChildren(QPushButton) if b.isVisible()}
     buttons["Take a note"].click()
